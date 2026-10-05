@@ -1,4 +1,5 @@
 {
+    "type": "assistantcore-2.0-touch",
     "target": "esp32s3",
     "builds": [
         {
