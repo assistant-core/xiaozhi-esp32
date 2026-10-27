@@ -1,8 +1,8 @@
-menu "Xiaozhi Assistant"
+menu "AssistantCore Assistant"
 
 config OTA_URL
     string "Default OTA URL"
-    default "https://api.tenclass.net/xiaozhi/ota/"
+    default "https://api.assistantcore.com/voice/ota"
     help
         The application will access this URL to check for new firmwares and server address.
 
@@ -35,7 +35,7 @@ config CUSTOM_ASSETS_FILE
 
 choice
     prompt "Default Language"
-    default LANGUAGE_EN_US
+    default LANGUAGE_VI_VN
     help
         Select device display language
 
@@ -159,6 +159,12 @@ choice BOARD_TYPE
         depends on IDF_TARGET_ESP32S3
     config BOARD_TYPE_ATK_DNESP32S3M_WIFI
         bool "Alientek ATK-DNESP32S3M Wi-Fi (正点原子)"
+        depends on IDF_TARGET_ESP32S3
+    config BOARD_TYPE_ASSISTANTCORE_183_2MIC_WIFI
+        bool "AssistantCore 1.83 (2 Mic WiFi)"
+        depends on IDF_TARGET_ESP32S3
+    config BOARD_TYPE_ASSISTANTCORE_2_0_TOUCH_WIFI
+        bool "AssistantCore 2.0 (Touch 2 Mic WiFi)"
         depends on IDF_TARGET_ESP32S3
     config BOARD_TYPE_BREAD_COMPACT_ESP32
         bool "Bread Compact ESP32 DevKit (面包板)"
@@ -925,7 +931,7 @@ choice DISPLAY_STYLE
     prompt "Select display style"
     default USE_DEFAULT_MESSAGE_STYLE
     help
-        Select display style for Xiaozhi device
+        Select display style for AssistantCore device
 
     config USE_DEFAULT_MESSAGE_STYLE
         bool "Enable default message style"
@@ -953,7 +959,7 @@ config JC4827W543_EXTERNAL_AMP
 config USE_MULTILINE_CHAT_MESSAGE
     bool "Use multiline chat message display (default mode only)"
     depends on USE_DEFAULT_MESSAGE_STYLE
-    default n
+    default y
     help
         When enabled, the chat message area in the default display mode shows
         multiple wrapped lines that grow upward from the bottom of the screen,
