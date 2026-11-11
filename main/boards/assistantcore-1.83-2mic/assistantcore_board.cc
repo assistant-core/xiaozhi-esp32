@@ -1,21 +1,21 @@
-#include "wifi_board.h"
-#include "codecs/box_audio_codec.h"
-#include "display/lcd_display.h"
-#include "application.h"
-#include "button.h"
-#include "config.h"
-#include "assets/lang_config.h"
 #include "adc_battery_monitor.h"
+#include "application.h"
+#include "assets/lang_config.h"
+#include "assistantcore_display.h"
+#include "button.h"
+#include "codecs/box_audio_codec.h"
+#include "config.h"
 #include "power_save_timer.h"
+#include "settings.h"
+#include "wifi_board.h"
 
+#include <driver/gpio.h>
+#include <driver/i2c_master.h>
+#include <driver/rtc_io.h>
+#include <driver/spi_common.h>
 #include <esp_lcd_panel_vendor.h>
 #include <esp_log.h>
-#include <driver/i2c_master.h>
-#include <driver/spi_common.h>
-#include "settings.h"
-#include <driver/gpio.h>
 #include <esp_sleep.h>
-#include <driver/rtc_io.h>
 
 #define TAG "AssistantCoreBoard"
 
@@ -68,7 +68,7 @@ private:
     Button boot_button_;
     Button volume_up_button_;
     Button volume_down_button_;
-    SpiLcdDisplay* display_;
+    AssistantCoreDisplay* display_;
     AdcBatteryMonitor* battery_monitor_ = nullptr;
     PowerSaveTimer* power_save_timer_ = nullptr;
     esp_lcd_panel_handle_t panel_ = nullptr;
@@ -177,9 +177,9 @@ private:
 
         ESP_ERROR_CHECK(esp_lcd_panel_disp_on_off(panel_, true));
 
-        display_ = new SpiLcdDisplay(panel_io, panel_,
-            DISPLAY_WIDTH, DISPLAY_HEIGHT, DISPLAY_OFFSET_X, DISPLAY_OFFSET_Y,
-            DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y, DISPLAY_SWAP_XY);
+        display_ = new AssistantCoreDisplay(panel_io, panel_, DISPLAY_WIDTH, DISPLAY_HEIGHT,
+                                            DISPLAY_OFFSET_X, DISPLAY_OFFSET_Y, DISPLAY_MIRROR_X,
+                                            DISPLAY_MIRROR_Y, DISPLAY_SWAP_XY);
     }
 
     void InitializeButtons() {

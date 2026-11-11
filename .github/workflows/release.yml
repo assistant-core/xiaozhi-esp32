@@ -80,10 +80,18 @@ jobs:
         env:
           BOARD: ${{ matrix.board }}
           VARIANT: ${{ matrix.name }}
+          TARGET: ${{ matrix.target }}
+          WAKE_WORD_SUPPORTED: ${{ matrix.wake_word_supported }}
         run: |
           source "$IDF_PATH/export.sh"
           idf.py --version
-          python scripts/build.py "$BOARD" --name "$VARIANT" --zip
+          # AssistantCore ships Vietnamese firmware that wakes on "Hi Lily". That
+          # model needs the AFE engine; lite targets keep build.py's WakeNet9s default.
+          OPTIONS=(--language vi-VN)
+          if [[ "$WAKE_WORD_SUPPORTED" == "true" && "$TARGET" =~ ^esp32(s3|p4|s31)$ ]]; then
+            OPTIONS+=(--wake-word wn9_hilili_tts)
+          fi
+          python scripts/build.py "$BOARD" --name "$VARIANT" --zip "${OPTIONS[@]}"
 
       - uses: actions/upload-artifact@v7
         with:

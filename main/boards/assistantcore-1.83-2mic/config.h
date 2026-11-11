@@ -1,7 +1,7 @@
 #ifndef _BOARD_CONFIG_H_
 #define _BOARD_CONFIG_H_
 
-// AssistantCore 1.83" 2 Mic WiFi Board
+// Assistant Core 1.83" 2-Mic WiFi board
 // MCU: ESP32-S3 (N16R8)
 // Audio: ES8311 (DAC) + ES7210 (ADC, 2 Mic) + NS4150 (Amp)
 // Display: NV3030B 1.83" 284x240 SPI (ST7789-compatible)

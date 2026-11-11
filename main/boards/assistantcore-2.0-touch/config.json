@@ -5,7 +5,10 @@
         {
             "name": "assistantcore-2.0-touch",
             "sdkconfig_append": [
-                "CONFIG_USE_WECHAT_MESSAGE_STYLE=y"
+                "CONFIG_USE_WECHAT_MESSAGE_STYLE=y",
+                "CONFIG_USE_DEVICE_AEC=y",
+                "CONFIG_COMPILER_OPTIMIZATION_PERF=y",
+                "CONFIG_LV_FONT_MONTSERRAT_48=y"
             ]
         }
     ]
