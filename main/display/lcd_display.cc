@@ -173,12 +173,18 @@ SpiLcdDisplay::SpiLcdDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_h
     // SPI LCD still needs an internal DMA bounce buffer for PSRAM sources.
     // A full-frame transfer (~150KB) cannot allocate that bounce buffer, so
     // keep a small DMA strip in internal SRAM and partial refresh.
+    // Boards with PSRAM have internal SRAM to spare for a second strip, so
+    // LVGL renders the next strip while DMA sends the previous one.
     const lvgl_port_display_cfg_t display_cfg = {
         .io_handle = panel_io_,
         .panel_handle = panel_,
         .control_handle = nullptr,
         .buffer_size = static_cast<uint32_t>(width_ * 20),
+#if CONFIG_SPIRAM
+        .double_buffer = true,
+#else
         .double_buffer = false,
+#endif
         .trans_size = 0,
         .hres = static_cast<uint32_t>(width_),
         .vres = static_cast<uint32_t>(height_),

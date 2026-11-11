@@ -75,7 +75,8 @@ def create_manifest(version, source_sha, idf_version):
     variants = build._collect_variants(idf_version=idf_version)
     if not variants or len(variants) > 256:
         raise ValueError("Release matrix must contain between 1 and 256 variants")
-    matrix = [{key: v[key] for key in ("board", "name", "full_name", "target")}
+    matrix = [{key: v[key] for key in ("board", "name", "full_name", "target",
+                                       "wake_word_supported")}
               for v in variants]
     return {
         "schema_version": 1,
