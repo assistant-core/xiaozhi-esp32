@@ -52,6 +52,8 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(manifest["firmware_count"], len(variants))
         self.assertEqual(manifest["board_count"], len({v["board"] for v in variants}))
         self.assertIn("esp32s31", {v["target"] for v in variants})
+        # The release workflow picks the wake-word flag from this field.
+        self.assertTrue(all(isinstance(v["wake_word_supported"], bool) for v in variants))
         self.assertTrue(all(not v["full_name"].endswith("-ci") for v in variants))
         self.assertEqual(len({v["full_name"] for v in variants}), len(variants))
 

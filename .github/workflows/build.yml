@@ -89,9 +89,16 @@ jobs:
           BOARD: ${{ matrix.board }}
           VARIANT: ${{ matrix.name }}
           BUILD_OPTIONS_JSON: ${{ toJSON(matrix.ci_build_options) }}
+          TARGET: ${{ matrix.target }}
+          WAKE_WORD_SUPPORTED: ${{ matrix.wake_word_supported }}
         run: |
           source "$IDF_PATH/export.sh"
-          OPTIONS=()
+          # AssistantCore ships Vietnamese firmware that wakes on "Hi Lily". That
+          # model needs the AFE engine; lite targets keep build.py's WakeNet9s default.
+          OPTIONS=(--language vi-VN)
+          if [[ "$WAKE_WORD_SUPPORTED" == "true" && "$TARGET" =~ ^esp32(s3|p4|s31)$ ]]; then
+            OPTIONS+=(--wake-word wn9_hilili_tts)
+          fi
           if [[ "$BUILD_OPTIONS_JSON" != "null" && -n "$BUILD_OPTIONS_JSON" ]]; then
             OPTIONS+=(--build-options-json "$BUILD_OPTIONS_JSON")
           fi

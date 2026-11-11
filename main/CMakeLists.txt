@@ -931,7 +931,7 @@ elseif(CONFIG_BOARD_TYPE_LC_S3_WIFI_1_54TFT)
     set(BUILTIN_TEXT_FONT font_noto_sans_basic_20_4)
     set(BUILTIN_ICON_FONT font_material_symbols_20_4)
     set(DEFAULT_EMOJI_COLLECTION noto-color-emoji_64)
-elseif(CONFIG_BOARD_TYPE_ASSISTANTCORE_183_2MIC_WIFI)
+elseif(CONFIG_BOARD_TYPE_ASSISTANTCORE_1_83_2MIC_WIFI)
     set(BOARD_DIR "assistantcore-1.83-2mic")
     set(BUILTIN_TEXT_FONT font_noto_sans_basic_20_4)
     set(BUILTIN_ICON_FONT font_material_symbols_20_4)
@@ -982,6 +982,12 @@ file(GLOB BOARD_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/boards/${BOARD_DIR}/*.c
 )
 list(APPEND SOURCES ${BOARD_SOURCES})
+
+# AssistantCore boards share their display UI.
+if(BOARD_DIR MATCHES "^assistantcore-")
+    list(APPEND SOURCES "boards/assistantcore-common/assistantcore_display.cc")
+    list(APPEND INCLUDE_DIRS "boards/assistantcore-common")
+endif()
 
 # Select one audio engine for each chip family
 if(CONFIG_IDF_TARGET_ESP32S3 OR CONFIG_IDF_TARGET_ESP32P4 OR CONFIG_IDF_TARGET_ESP32S31)
