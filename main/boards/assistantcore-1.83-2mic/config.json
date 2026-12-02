@@ -5,10 +5,10 @@
         {
             "name": "assistantcore-1.83-2mic",
             "sdkconfig_append": [
-                "CONFIG_USE_WECHAT_MESSAGE_STYLE=y",
+                "CONFIG_USE_DEFAULT_MESSAGE_STYLE=y",
+                "CONFIG_USE_MULTILINE_CHAT_MESSAGE=y",
                 "CONFIG_USE_DEVICE_AEC=y",
-                "CONFIG_COMPILER_OPTIMIZATION_PERF=y",
-                "CONFIG_LV_FONT_MONTSERRAT_48=y"
+                "CONFIG_COMPILER_OPTIMIZATION_PERF=y"
             ]
         }
     ]

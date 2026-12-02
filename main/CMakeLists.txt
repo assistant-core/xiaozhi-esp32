@@ -943,6 +943,17 @@ elseif(CONFIG_BOARD_TYPE_ASSISTANTCORE_2_0_TOUCH_WIFI)
     set(DEFAULT_EMOJI_COLLECTION noto-color-emoji_64)
 endif()
 
+# AssistantCore default theme for the boards the platform ships: the "Đôi mắt"
+# animated face and the Be Vietnam Pro text font, packed into assets.bin in
+# place of the Noto emoji and font. Copied from the platform's theme assets.
+set(ASSISTANTCORE_THEME_DIR "${CMAKE_CURRENT_SOURCE_DIR}/boards/assistantcore-common/theme")
+if(BOARD_DIR MATCHES "^assistantcore-" OR CONFIG_BOARD_TYPE_XINGZHI_CUBE_1_54TFT_WIFI)
+    set(DEFAULT_EMOJI_COLLECTION_DIR "${ASSISTANTCORE_THEME_DIR}/emoji")
+    set(DEFAULT_TEXT_FONT_FILE "${ASSISTANTCORE_THEME_DIR}/font_bevietnam_vn_20_4.bin")
+elseif(CONFIG_BOARD_TYPE_BREAD_COMPACT_WIFI)
+    set(DEFAULT_TEXT_FONT_FILE "${ASSISTANTCORE_THEME_DIR}/font_bevietnam_vn_14_1.bin")
+endif()
+
 if(NOT BOARD_DIR AND NOT CMAKE_BUILD_EARLY_EXPANSION)
     message(FATAL_ERROR "The selected board does not define BOARD_DIR")
 endif()
@@ -982,12 +993,6 @@ file(GLOB BOARD_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/boards/${BOARD_DIR}/*.c
 )
 list(APPEND SOURCES ${BOARD_SOURCES})
-
-# AssistantCore boards share their display UI.
-if(BOARD_DIR MATCHES "^assistantcore-")
-    list(APPEND SOURCES "boards/assistantcore-common/assistantcore_display.cc")
-    list(APPEND INCLUDE_DIRS "boards/assistantcore-common")
-endif()
 
 # Select one audio engine for each chip family
 if(CONFIG_IDF_TARGET_ESP32S3 OR CONFIG_IDF_TARGET_ESP32P4 OR CONFIG_IDF_TARGET_ESP32S31)
@@ -1399,6 +1404,17 @@ function(build_default_assets_bin)
             "${NOTO_FONTS_PATH}/png/${DEFAULT_EMOJI_COLLECTION}/*"
         )
         list(APPEND DEFAULT_ASSETS_DEPENDENCIES ${DEFAULT_EMOJI_FILES})
+    endif()
+
+    # A text font file or an emoji directory replaces the named ones above
+    if(DEFAULT_TEXT_FONT_FILE)
+        list(APPEND BUILD_ARGS "--text_font_file" "${DEFAULT_TEXT_FONT_FILE}")
+        list(APPEND DEFAULT_ASSETS_DEPENDENCIES "${DEFAULT_TEXT_FONT_FILE}")
+    endif()
+    if(DEFAULT_EMOJI_COLLECTION_DIR)
+        list(APPEND BUILD_ARGS "--emoji_collection_dir" "${DEFAULT_EMOJI_COLLECTION_DIR}")
+        file(GLOB DEFAULT_EMOJI_DIR_FILES CONFIGURE_DEPENDS "${DEFAULT_EMOJI_COLLECTION_DIR}/*")
+        list(APPEND DEFAULT_ASSETS_DEPENDENCIES ${DEFAULT_EMOJI_DIR_FILES})
     endif()
 
     # Add default assets extra files if defined

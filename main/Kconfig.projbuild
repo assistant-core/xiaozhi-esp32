@@ -956,6 +956,13 @@ config JC4827W543_EXTERNAL_AMP
         what a stock unit uses. Enable this only if you drive an external I2S
         amplifier from the expansion headers instead.
 
+config DEFAULT_THEME_DARK
+    bool "Start LCD displays in the dark theme"
+    default y
+    help
+        The theme a device uses until the user picks one. The AssistantCore
+        default face is drawn on black.
+
 config USE_MULTILINE_CHAT_MESSAGE
     bool "Use multiline chat message display (default mode only)"
     depends on USE_DEFAULT_MESSAGE_STYLE

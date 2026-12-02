@@ -1,7 +1,7 @@
 #include "adc_battery_monitor.h"
 #include "application.h"
 #include "assets/lang_config.h"
-#include "assistantcore_display.h"
+#include "display/lcd_display.h"
 #include "button.h"
 #include "codecs/box_audio_codec.h"
 #include "config.h"
@@ -68,7 +68,7 @@ private:
     Button boot_button_;
     Button volume_up_button_;
     Button volume_down_button_;
-    AssistantCoreDisplay* display_;
+    SpiLcdDisplay* display_;
     AdcBatteryMonitor* battery_monitor_ = nullptr;
     PowerSaveTimer* power_save_timer_ = nullptr;
     esp_lcd_panel_handle_t panel_ = nullptr;
@@ -177,9 +177,9 @@ private:
 
         ESP_ERROR_CHECK(esp_lcd_panel_disp_on_off(panel_, true));
 
-        display_ = new AssistantCoreDisplay(panel_io, panel_, DISPLAY_WIDTH, DISPLAY_HEIGHT,
-                                            DISPLAY_OFFSET_X, DISPLAY_OFFSET_Y, DISPLAY_MIRROR_X,
-                                            DISPLAY_MIRROR_Y, DISPLAY_SWAP_XY);
+        display_ = new SpiLcdDisplay(panel_io, panel_, DISPLAY_WIDTH, DISPLAY_HEIGHT,
+                                     DISPLAY_OFFSET_X, DISPLAY_OFFSET_Y, DISPLAY_MIRROR_X,
+                                     DISPLAY_MIRROR_Y, DISPLAY_SWAP_XY);
     }
 
     void InitializeButtons() {
