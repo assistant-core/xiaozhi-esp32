@@ -77,11 +77,18 @@ public:
         delete[] read_buffer_;
     }
 
-    void UpdateTouchPoint() {
-        ReadRegs(0x02, read_buffer_, 6);
+    // Reports a failed transfer instead of aborting like ReadRegs: the bus is
+    // shared with the audio codec and polled 20 times a second, and one glitch
+    // must not restart the board.
+    bool UpdateTouchPoint() {
+        const uint8_t reg = 0x02;
+        if (i2c_master_transmit_receive(i2c_device_, &reg, 1, read_buffer_, 6, 50) != ESP_OK) {
+            return false;
+        }
         tp_.num = read_buffer_[0] & 0x0F;
         tp_.x = ((read_buffer_[1] & 0x0F) << 8) | read_buffer_[2];
         tp_.y = ((read_buffer_[3] & 0x0F) << 8) | read_buffer_[4];
+        return true;
     }
 
     const TouchPoint_t &GetTouchPoint() {
@@ -91,6 +98,28 @@ public:
 private:
     uint8_t *read_buffer_ = nullptr;
     TouchPoint_t tp_;
+};
+
+// The 2.0" panel has rounded corners: keep the icons, the chat and the low
+// battery warning clear of them.
+class TouchBoardDisplay : public AssistantCoreDisplay {
+public:
+    using AssistantCoreDisplay::AssistantCoreDisplay;
+
+    void SetupUI() override {
+        AssistantCoreDisplay::SetupUI();
+        DisplayLockGuard lock(this);
+        if (top_bar_ == nullptr) {
+            return;
+        }
+        lv_obj_set_style_pad_left(top_bar_, 48, 0);
+        lv_obj_set_style_pad_right(top_bar_, 48, 0);
+        lv_obj_set_style_pad_left(content_, 24, 0);
+        lv_obj_set_style_pad_right(content_, 24, 0);
+        lv_obj_set_style_pad_bottom(content_, 12, 0);
+        lv_obj_set_width(low_battery_popup_, LV_HOR_RES * 3 / 4);
+        lv_obj_align(low_battery_popup_, LV_ALIGN_BOTTOM_MID, 0, -12);
+    }
 };
 
 class AssistantCoreBoard : public WifiBoard {
@@ -106,14 +135,14 @@ private:
     esp_lcd_panel_handle_t panel_ = nullptr;
 
     void InitializePowerSaveTimer() {
-        // Dim after 60s idle. No auto-shutdown: the BOOT button sits inside
-        // the case, so a deep-sleeping unit could not be woken.
-        power_save_timer_ = new PowerSaveTimer(-1, 60, -1);
+        // Backlight off after 15 min idle. No auto-shutdown: the BOOT button
+        // sits inside the case, so a deep-sleeping unit could not be woken.
+        power_save_timer_ = new PowerSaveTimer(-1, 60 * 15, -1);
 
         power_save_timer_->OnEnterSleepMode([this]() {
-            ESP_LOGI(TAG, "Entering sleep mode — dimming backlight");
+            ESP_LOGI(TAG, "Entering sleep mode — backlight off");
             GetDisplay()->SetPowerSaveMode(true);
-            GetBacklight()->SetBrightness(1);
+            GetBacklight()->SetBrightness(0);
         });
 
         power_save_timer_->OnExitSleepMode([this]() {
@@ -146,19 +175,24 @@ private:
         auto &board = (AssistantCoreBoard&)Board::GetInstance();
         auto touchpad = board.GetTouchpad();
         bool was_touched = false;
+        int failures = 0;
         while (1) {
-            touchpad->UpdateTouchPoint();
+            if (!touchpad->UpdateTouchPoint()) {
+                // Keep the last state; log the first failure, then every 10 s.
+                if (++failures == 1 || failures % 200 == 0) {
+                    ESP_LOGW(TAG, "Touch read failed (%d in a row)", failures);
+                }
+                vTaskDelay(pdMS_TO_TICKS(50));
+                continue;
+            }
+            failures = 0;
             if (touchpad->GetTouchPoint().num > 0) {
                 if (!was_touched) {
                     was_touched = true;
-                    // Wake up screen on touch
+                    // A touch only wakes the screen. Volume Up pressed twice
+                    // starts a chat, Volume Down pressed 5 times opens Wi-Fi
+                    // setup.
                     board.power_save_timer_->WakeUp();
-                    auto& app = Application::GetInstance();
-                    if (app.GetDeviceState() == kDeviceStateStarting) {
-                        board.EnterWifiConfigMode();
-                    } else {
-                        app.ToggleChatState();
-                    }
                 }
             } else if (was_touched) {
                 was_touched = false;
@@ -214,9 +248,9 @@ private:
         ESP_ERROR_CHECK(esp_lcd_panel_invert_color(panel_, false));
         ESP_ERROR_CHECK(esp_lcd_panel_disp_on_off(panel_, true));
 
-        display_ = new AssistantCoreDisplay(panel_io, panel_, DISPLAY_WIDTH, DISPLAY_HEIGHT,
-                                            DISPLAY_OFFSET_X, DISPLAY_OFFSET_Y, DISPLAY_MIRROR_X,
-                                            DISPLAY_MIRROR_Y, DISPLAY_SWAP_XY);
+        display_ = new TouchBoardDisplay(panel_io, panel_, DISPLAY_WIDTH, DISPLAY_HEIGHT,
+                                         DISPLAY_OFFSET_X, DISPLAY_OFFSET_Y, DISPLAY_MIRROR_X,
+                                         DISPLAY_MIRROR_Y, DISPLAY_SWAP_XY);
     }
 
     void InitializeButtons() {
@@ -231,6 +265,11 @@ private:
             app.ToggleChatState();
         });
 
+        boot_button_.OnMultipleClick([this]() {
+            power_save_timer_->WakeUp();
+            EnterWifiConfigMode();
+        }, 6);
+
         // Volume Up
         volume_up_button_.OnClick([this]() {
             power_save_timer_->WakeUp();
@@ -241,6 +280,11 @@ private:
             }
             codec->SetOutputVolume(volume);
             GetDisplay()->ShowNotification(Lang::Strings::VOLUME + std::to_string(volume));
+        });
+
+        volume_up_button_.OnDoubleClick([this]() {
+            power_save_timer_->WakeUp();
+            Application::GetInstance().ToggleChatState();
         });
 
         volume_up_button_.OnLongPress([this]() {
@@ -260,6 +304,12 @@ private:
             codec->SetOutputVolume(volume);
             GetDisplay()->ShowNotification(Lang::Strings::VOLUME + std::to_string(volume));
         });
+
+        // Wi-Fi setup from outside the case (the BOOT button sits inside it).
+        volume_down_button_.OnMultipleClick([this]() {
+            power_save_timer_->WakeUp();
+            EnterWifiConfigMode();
+        }, 5);
 
         volume_down_button_.OnLongPress([this]() {
             power_save_timer_->WakeUp();
