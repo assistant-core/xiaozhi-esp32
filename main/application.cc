@@ -372,7 +372,8 @@ void Application::HandleActivationDoneEvent() {
     const bool has_error = !last_error_message_.empty();
     if (!startup_completed_) {
         startup_completed_ = true;
-        pending_startup_wake_word_hint_ = !has_error;
+        // AssistantCore builds do not show the startup wake word hint, so
+        // pending_startup_wake_word_hint_ stays false.
     }
     if (!has_error) {
         auto display = Board::GetInstance().GetDisplay();
