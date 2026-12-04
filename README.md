@@ -1,3 +1,17 @@
+> [!NOTE]
+> **Assistant Core fork** of [78/xiaozhi-esp32](https://github.com/78/xiaozhi-esp32): the firmware for [Assistant Core](https://assistantcore.com) ESP32 speakers.
+>
+> - Two boards, `assistantcore-1.83-2mic` and `assistantcore-2.0-touch`, that get updates from the Assistant Core OTA server.
+> - Vietnamese by default: the "Hi Lily" wake word, the Be Vietnam Pro font, an eyes face, a dark theme, and an idle flip clock on the 2.0" Touch.
+> - The Wi-Fi setup portal comes from [assistant-core/esp-wifi-connect](https://github.com/assistant-core/esp-wifi-connect). Its Advanced tab has no web-search API keys, because web search runs on the platform.
+> - `assistantcore` is upstream plus our `local:` commits, rebased onto each upstream release. Earlier states are kept as `archive/*` tags.
+>
+> Build in `espressif/idf:release-v6.1`, with `esp-wifi-connect` cloned next to this repository:
+>
+> ```bash
+> python scripts/build.py assistantcore-2.0-touch --language vi-VN --wake-word wn9_hilili_tts
+> ```
+
 # An MCP-based Chatbot
 
 (English | [中文](README_zh.md) | [日本語](README_ja.md))
