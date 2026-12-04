@@ -1,7 +1,7 @@
 #include "adc_battery_monitor.h"
 #include "application.h"
 #include "assets/lang_config.h"
-#include "assistantcore_display.h"
+#include "idle_clock_display.h"
 #include "button.h"
 #include "codecs/box_audio_codec.h"
 #include "config.h"
@@ -100,23 +100,29 @@ private:
     TouchPoint_t tp_;
 };
 
-// The 2.0" panel has rounded corners: keep the icons, the chat and the low
-// battery warning clear of them.
-class TouchBoardDisplay : public AssistantCoreDisplay {
+// The 2.0" panel has rounded corners: keep the icons, the chat text and the
+// low battery warning clear of them.
+class TouchBoardDisplay : public IdleClockDisplay {
 public:
-    using AssistantCoreDisplay::AssistantCoreDisplay;
+    using IdleClockDisplay::IdleClockDisplay;
 
     void SetupUI() override {
-        AssistantCoreDisplay::SetupUI();
+        IdleClockDisplay::SetupUI();
         DisplayLockGuard lock(this);
         if (top_bar_ == nullptr) {
             return;
         }
         lv_obj_set_style_pad_left(top_bar_, 48, 0);
         lv_obj_set_style_pad_right(top_bar_, 48, 0);
-        lv_obj_set_style_pad_left(content_, 24, 0);
-        lv_obj_set_style_pad_right(content_, 24, 0);
-        lv_obj_set_style_pad_bottom(content_, 12, 0);
+        if (content_ != nullptr) {  // WeChat-style chat
+            lv_obj_set_style_pad_left(content_, 24, 0);
+            lv_obj_set_style_pad_right(content_, 24, 0);
+            lv_obj_set_style_pad_bottom(content_, 12, 0);
+        }
+        if (bottom_bar_ != nullptr) {  // subtitles under the face
+            lv_obj_set_style_pad_bottom(bottom_bar_, 12, 0);
+            lv_obj_set_width(chat_message_label_, LV_HOR_RES * 4 / 5);
+        }
         lv_obj_set_width(low_battery_popup_, LV_HOR_RES * 3 / 4);
         lv_obj_align(low_battery_popup_, LV_ALIGN_BOTTOM_MID, 0, -12);
     }
@@ -129,7 +135,7 @@ private:
     Button boot_button_;
     Button volume_up_button_;
     Button volume_down_button_;
-    AssistantCoreDisplay* display_;
+    IdleClockDisplay* display_;
     AdcBatteryMonitor* battery_monitor_ = nullptr;
     PowerSaveTimer* power_save_timer_ = nullptr;
     esp_lcd_panel_handle_t panel_ = nullptr;

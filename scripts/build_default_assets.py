@@ -974,6 +974,8 @@ def main():
     parser.add_argument('--esp_sr_model_path', help='Path to ESP-SR model directory')
     parser.add_argument('--noto_fonts_path', help='Path to noto-fonts component directory')
     parser.add_argument('--extra_files', help='Path to extra files directory to be included in assets')
+    parser.add_argument('--text_font_file', help='A CBIN text font file to package instead of the Noto common font')
+    parser.add_argument('--emoji_collection_dir', help='A directory of PNG/GIF emoji to package instead of a named collection')
     parser.add_argument('--base_assets', help='Replace speech models in an existing custom/Emote assets file')
     parser.add_argument('--name_length', type=int, default=32, help='Base assets filename field length')
     parser.add_argument('--max_size', type=lambda v: int(v, 0), default=None,
@@ -1056,6 +1058,17 @@ def main():
     project_root = os.path.dirname(script_dir)
     emoji_collection_path = get_emoji_collection_path(args.emoji_collection, args.noto_fonts_path, project_root)
     
+    if args.text_font_file:
+        if not os.path.isfile(args.text_font_file):
+            raise ValueError(f"text font file not found: {args.text_font_file}")
+        text_font_path = args.text_font_file
+        font_bundle_id = font_bundle_id or "custom"
+
+    if args.emoji_collection_dir:
+        if not os.path.isdir(args.emoji_collection_dir):
+            raise ValueError(f"emoji collection directory not found: {args.emoji_collection_dir}")
+        emoji_collection_path = args.emoji_collection_dir
+
     # Get extra files path if provided
     extra_files_path = args.extra_files
     
