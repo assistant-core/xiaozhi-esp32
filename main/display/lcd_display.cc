@@ -79,7 +79,11 @@ LcdDisplay::LcdDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_handle_
 
     // Load theme from settings
     Settings settings("display", false);
+#if CONFIG_DEFAULT_THEME_DARK
+    std::string theme_name = settings.GetString("theme", "dark");
+#else
     std::string theme_name = settings.GetString("theme", "light");
+#endif
     current_theme_ = LvglThemeManager::GetInstance().GetTheme(theme_name);
 
     // Create a timer to hide the preview image

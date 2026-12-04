@@ -1,4 +1,4 @@
-#include "assistantcore_display.h"
+#include "idle_clock_display.h"
 
 #include "application.h"
 #include "assets/lang_config.h"
@@ -27,7 +27,7 @@ void FormatDate(const struct tm& tm, char* buffer, size_t size) {
 
 constexpr int kFlipHalfMs = 150;
 
-using ClockDigit = AssistantCoreDisplay::ClockDigit;
+using ClockDigit = IdleClockDisplay::ClockDigit;
 
 // A plain box: no theme padding, border, background or scrolling.
 lv_obj_t* CreateBox(lv_obj_t* parent) {
@@ -88,11 +88,11 @@ void FlipDigit(ClockDigit* digit, int value) {
 
 }  // namespace
 
-void AssistantCoreDisplay::SetupUI() {
+void IdleClockDisplay::SetupUI() {
     SpiLcdDisplay::SetupUI();
 
     DisplayLockGuard lock(this);
-    if (content_ == nullptr || clock_box_ != nullptr) {
+    if (top_bar_ == nullptr || clock_box_ != nullptr) {
         return;
     }
     auto theme = static_cast<LvglTheme*>(current_theme_);
@@ -181,13 +181,13 @@ void AssistantCoreDisplay::SetupUI() {
     lv_obj_move_foreground(low_battery_popup_);
 }
 
-void AssistantCoreDisplay::SetTheme(Theme* theme) {
+void IdleClockDisplay::SetTheme(Theme* theme) {
     SpiLcdDisplay::SetTheme(theme);
     DisplayLockGuard lock(this);
     ApplyClockTheme(theme);
 }
 
-void AssistantCoreDisplay::ApplyClockTheme(Theme* theme) {
+void IdleClockDisplay::ApplyClockTheme(Theme* theme) {
     if (clock_box_ == nullptr) {
         return;
     }
@@ -203,41 +203,50 @@ void AssistantCoreDisplay::ApplyClockTheme(Theme* theme) {
 }
 
 // Every device state change sets the status, so the clock hides as listening starts.
-void AssistantCoreDisplay::SetStatus(const char* status) {
+void IdleClockDisplay::SetStatus(const char* status) {
     SpiLcdDisplay::SetStatus(status);
     RefreshIdleClock();
 }
 
 // The clock would cover the notification, so it steps aside until the next
 // tick after the notification has gone.
-void AssistantCoreDisplay::ShowNotification(const char* notification, int duration_ms) {
+void IdleClockDisplay::ShowNotification(const char* notification, int duration_ms) {
     SpiLcdDisplay::ShowNotification(notification, duration_ms);
     RefreshIdleClock();
 }
 
-void AssistantCoreDisplay::UpdateStatusBar(bool update_all) {
+void IdleClockDisplay::UpdateStatusBar(bool update_all) {
     SpiLcdDisplay::UpdateStatusBar(update_all);
     RefreshClockHeader();
     RefreshIdleClock(update_all);
 }
 
-void AssistantCoreDisplay::SetChatMessage(const char* role, const char* content) {
+void IdleClockDisplay::SetChatMessage(const char* role, const char* content) {
     SpiLcdDisplay::SetChatMessage(role, content);
     RefreshIdleClock();
 }
 
-void AssistantCoreDisplay::RemoveChatMessage(const char* role, const char* content) {
+void IdleClockDisplay::RemoveChatMessage(const char* role, const char* content) {
     SpiLcdDisplay::RemoveChatMessage(role, content);
     RefreshIdleClock();
 }
 
-void AssistantCoreDisplay::ClearChatMessages() {
+void IdleClockDisplay::ClearChatMessages() {
     SpiLcdDisplay::ClearChatMessages();
     RefreshIdleClock();
 }
 
+bool IdleClockDisplay::ChatAreaEmpty() {
+#if CONFIG_USE_WECHAT_MESSAGE_STYLE
+    return lv_obj_get_child_count(content_) == 0;
+#else
+    // The subtitle bar is hidden whenever it has no text.
+    return bottom_bar_ == nullptr || lv_obj_has_flag(bottom_bar_, LV_OBJ_FLAG_HIDDEN);
+#endif
+}
+
 // Mirrors the status bar's battery and network icons and adds the battery level.
-void AssistantCoreDisplay::RefreshClockHeader() {
+void IdleClockDisplay::RefreshClockHeader() {
     int level = -1;
     bool charging = false;
     bool discharging = false;
@@ -269,7 +278,7 @@ void AssistantCoreDisplay::RefreshClockHeader() {
 
 // The clock shows while the device idles with an empty chat area, a set time
 // and no notification on the status bar.
-void AssistantCoreDisplay::RefreshIdleClock(bool force) {
+void IdleClockDisplay::RefreshIdleClock(bool force) {
     const bool idle = Application::GetInstance().GetDeviceState() == kDeviceStateIdle;
     time_t now = time(nullptr);
     struct tm tm_now;
@@ -280,7 +289,7 @@ void AssistantCoreDisplay::RefreshIdleClock(bool force) {
         return;
     }
     const bool visible = idle && tm_now.tm_year >= kFirstValidYear - 1900 &&
-                         lv_obj_get_child_count(content_) == 0 &&
+                         ChatAreaEmpty() &&
                          lv_obj_has_flag(notification_label_, LV_OBJ_FLAG_HIDDEN);
     const bool was_visible = clock_visible_;
     if (visible != clock_visible_) {

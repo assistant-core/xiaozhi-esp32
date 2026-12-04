@@ -1,12 +1,13 @@
-#ifndef ASSISTANTCORE_DISPLAY_H
-#define ASSISTANTCORE_DISPLAY_H
+#ifndef IDLE_CLOCK_DISPLAY_H
+#define IDLE_CLOCK_DISPLAY_H
 
 #include "lcd_display.h"
 
-// SPI LCD UI shared by the AssistantCore boards. It keeps the stock WeChat-style
-// chat and covers it with an idle clock (battery, network, flip-card time and
-// date) while the device idles with an empty chat area.
-class AssistantCoreDisplay : public SpiLcdDisplay {
+// SPI LCD UI of the 2.0" Touch board. It keeps the stock screen (the face in
+// the middle with subtitles, or the WeChat-style chat) and covers it with an
+// idle clock (battery, network, flip-card time and date) while the device
+// idles with no chat text showing.
+class IdleClockDisplay : public SpiLcdDisplay {
 public:
     using SpiLcdDisplay::SpiLcdDisplay;
     using SpiLcdDisplay::ShowNotification;
@@ -46,8 +47,9 @@ private:
     int clock_minute_ = -1;
 
     void ApplyClockTheme(Theme* theme);
+    bool ChatAreaEmpty();
     void RefreshIdleClock(bool force = false);
     void RefreshClockHeader();
 };
 
-#endif  // ASSISTANTCORE_DISPLAY_H
+#endif  // IDLE_CLOCK_DISPLAY_H
