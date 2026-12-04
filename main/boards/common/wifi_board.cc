@@ -58,6 +58,11 @@ void WifiBoard::StartNetwork() {
     config.ssid_prefix = "AssistantCore";
     config.language = Lang::CODE;
     config.advanced_groups = MakeXiaozhiPortalSettings();
+    // Web search runs on the platform, under each assistant's quota; a key typed into
+    // the device would expose a second search tool that bypasses it.
+    std::erase_if(config.advanced_groups, [](const auto& group) {
+        return group.id == "tavily" || group.id == "firecrawl";
+    });
 
     // Set a DHCP hostname so the router shows a friendly name instead of "espressif".
     // Uses the same "<prefix>-<last 2 MAC bytes>" scheme as the config AP SSID.
