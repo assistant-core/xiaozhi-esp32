@@ -17,6 +17,7 @@
 #include <esp_lcd_panel_vendor.h>
 #include <esp_log.h>
 #include <esp_sleep.h>
+#include <esp_timer.h>
 
 #define TAG "AssistantCoreBoard"
 
@@ -143,6 +144,8 @@ private:
     void InitializePowerSaveTimer() {
         // Backlight off after 15 min idle. No auto-shutdown: the BOOT button
         // sits inside the case, so a deep-sleeping unit could not be woken.
+        // The button between the volume keys is a hardware power key: the
+        // firmware cannot read it, and holding it cuts the power.
         power_save_timer_ = new PowerSaveTimer(-1, 60 * 15, -1);
 
         power_save_timer_->OnEnterSleepMode([this]() {
@@ -176,12 +179,19 @@ private:
         ESP_ERROR_CHECK(i2c_new_master_bus(&i2c_bus_cfg, &i2c_bus_));
     }
 
+    // A touch wakes the screen; a double tap starts or stops a chat. A single
+    // tap does nothing more, so waking a dark screen never starts a chat.
+    static constexpr int64_t kTapMaxUs = 300 * 1000;        // longer is a hold
+    static constexpr int64_t kDoubleTapGapUs = 400 * 1000;  // release to next press
+
     static void touchpad_daemon(void *param) {
         vTaskDelay(pdMS_TO_TICKS(2000));
         auto &board = (AssistantCoreBoard&)Board::GetInstance();
         auto touchpad = board.GetTouchpad();
         bool was_touched = false;
         int failures = 0;
+        int64_t press_us = 0;
+        int64_t tap_release_us = 0;  // a first tap waiting for its second, or 0
         while (1) {
             if (!touchpad->UpdateTouchPoint()) {
                 // Keep the last state; log the first failure, then every 10 s.
@@ -192,16 +202,24 @@ private:
                 continue;
             }
             failures = 0;
+            const int64_t now_us = esp_timer_get_time();
             if (touchpad->GetTouchPoint().num > 0) {
                 if (!was_touched) {
                     was_touched = true;
-                    // A touch only wakes the screen. Volume Up pressed twice
-                    // starts a chat, Volume Down pressed 5 times opens Wi-Fi
-                    // setup.
+                    press_us = now_us;
                     board.power_save_timer_->WakeUp();
                 }
             } else if (was_touched) {
                 was_touched = false;
+                if (now_us - press_us > kTapMaxUs) {
+                    tap_release_us = 0;
+                } else if (tap_release_us != 0 && press_us - tap_release_us <= kDoubleTapGapUs) {
+                    tap_release_us = 0;
+                    ESP_LOGI(TAG, "Double tap: toggle chat");
+                    Application::GetInstance().ToggleChatState();
+                } else {
+                    tap_release_us = now_us;
+                }
             }
             vTaskDelay(pdMS_TO_TICKS(50));
         }
