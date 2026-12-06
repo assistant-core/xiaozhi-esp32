@@ -779,11 +779,28 @@ void Application::ShowActivationCode(const std::string& code, const std::string&
     // This sentence uses 9KB of SRAM, so we need to wait for it to finish
     Alert(Lang::Strings::ACTIVATION, message.c_str(), "link", Lang::Sounds::OGG_ACTIVATION);
 
-    for (const auto& digit : code) {
-        auto it = std::find_if(digit_sounds.begin(), digit_sounds.end(),
-                               [digit](const digit_sound& ds) { return ds.digit == digit; });
-        if (it != digit_sounds.end()) {
-            audio_service_.PlaySound(it->sound);
+    // Read the code twice, digit by digit, in groups of three: OGG_SILENCE is 0.4 s,
+    // so 0.4 s between digits, 0.8 s between groups and 1.2 s before the repeat.
+    auto pause = [this](int count) {
+        for (int i = 0; i < count; ++i) {
+            audio_service_.PlaySound(Lang::Sounds::OGG_SILENCE);
+        }
+    };
+    pause(1);
+    for (int pass = 0; pass < 2; ++pass) {
+        if (pass > 0) {
+            pause(3);
+        }
+        for (size_t i = 0; i < code.size(); ++i) {
+            if (i > 0) {
+                pause(i % 3 == 0 ? 2 : 1);
+            }
+            const char digit = code[i];
+            auto it = std::find_if(digit_sounds.begin(), digit_sounds.end(),
+                                   [digit](const digit_sound& ds) { return ds.digit == digit; });
+            if (it != digit_sounds.end()) {
+                audio_service_.PlaySound(it->sound);
+            }
         }
     }
 }
