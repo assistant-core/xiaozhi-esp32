@@ -1035,6 +1035,13 @@ file(GLOB BOARD_SOURCES
 )
 list(APPEND SOURCES ${BOARD_SOURCES})
 
+# Code shared by the Assistant Core boards: idle power policy and LCD power save.
+if(BOARD_DIR MATCHES "^assistantcore-")
+    file(GLOB ASSISTANTCORE_COMMON_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/boards/assistantcore-common/*.cc)
+    list(APPEND SOURCES ${ASSISTANTCORE_COMMON_SOURCES})
+    list(APPEND INCLUDE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}/boards/assistantcore-common)
+endif()
+
 # Select one audio engine for each chip family
 if(CONFIG_IDF_TARGET_ESP32S3 OR CONFIG_IDF_TARGET_ESP32P4 OR CONFIG_IDF_TARGET_ESP32S31)
     list(APPEND SOURCES "audio/engines/afe_audio_engine.cc")

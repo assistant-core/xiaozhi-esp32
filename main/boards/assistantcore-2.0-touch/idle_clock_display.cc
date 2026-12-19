@@ -89,7 +89,7 @@ void FlipDigit(ClockDigit* digit, int value) {
 }  // namespace
 
 void IdleClockDisplay::SetupUI() {
-    SpiLcdDisplay::SetupUI();
+    AssistantCoreLcdDisplay::SetupUI();
 
     DisplayLockGuard lock(this);
     if (top_bar_ == nullptr || clock_box_ != nullptr) {
@@ -182,7 +182,7 @@ void IdleClockDisplay::SetupUI() {
 }
 
 void IdleClockDisplay::SetTheme(Theme* theme) {
-    SpiLcdDisplay::SetTheme(theme);
+    AssistantCoreLcdDisplay::SetTheme(theme);
     DisplayLockGuard lock(this);
     ApplyClockTheme(theme);
 }
@@ -204,35 +204,35 @@ void IdleClockDisplay::ApplyClockTheme(Theme* theme) {
 
 // Every device state change sets the status, so the clock hides as listening starts.
 void IdleClockDisplay::SetStatus(const char* status) {
-    SpiLcdDisplay::SetStatus(status);
+    AssistantCoreLcdDisplay::SetStatus(status);
     RefreshIdleClock();
 }
 
 // The clock would cover the notification, so it steps aside until the next
 // tick after the notification has gone.
 void IdleClockDisplay::ShowNotification(const char* notification, int duration_ms) {
-    SpiLcdDisplay::ShowNotification(notification, duration_ms);
+    AssistantCoreLcdDisplay::ShowNotification(notification, duration_ms);
     RefreshIdleClock();
 }
 
 void IdleClockDisplay::UpdateStatusBar(bool update_all) {
-    SpiLcdDisplay::UpdateStatusBar(update_all);
+    AssistantCoreLcdDisplay::UpdateStatusBar(update_all);
     RefreshClockHeader();
     RefreshIdleClock(update_all);
 }
 
 void IdleClockDisplay::SetChatMessage(const char* role, const char* content) {
-    SpiLcdDisplay::SetChatMessage(role, content);
+    AssistantCoreLcdDisplay::SetChatMessage(role, content);
     RefreshIdleClock();
 }
 
 void IdleClockDisplay::RemoveChatMessage(const char* role, const char* content) {
-    SpiLcdDisplay::RemoveChatMessage(role, content);
+    AssistantCoreLcdDisplay::RemoveChatMessage(role, content);
     RefreshIdleClock();
 }
 
 void IdleClockDisplay::ClearChatMessages() {
-    SpiLcdDisplay::ClearChatMessages();
+    AssistantCoreLcdDisplay::ClearChatMessages();
     RefreshIdleClock();
 }
 
