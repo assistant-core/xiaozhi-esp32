@@ -1,11 +1,11 @@
 #include "adc_battery_monitor.h"
 #include "application.h"
 #include "assets/lang_config.h"
-#include "display/lcd_display.h"
+#include "assistantcore_lcd_display.h"
 #include "button.h"
 #include "codecs/box_audio_codec.h"
 #include "config.h"
-#include "power_save_timer.h"
+#include "idle_power_manager.h"
 #include "settings.h"
 #include "wifi_board.h"
 
@@ -15,7 +15,8 @@
 #include <driver/spi_common.h>
 #include <esp_lcd_panel_vendor.h>
 #include <esp_log.h>
-#include <esp_sleep.h>
+
+#include <memory>
 
 #define TAG "AssistantCoreBoard"
 
@@ -68,48 +69,50 @@ private:
     Button boot_button_;
     Button volume_up_button_;
     Button volume_down_button_;
-    SpiLcdDisplay* display_;
-    AdcBatteryMonitor* battery_monitor_ = nullptr;
-    PowerSaveTimer* power_save_timer_ = nullptr;
+    AssistantCoreLcdDisplay* display_;
+    std::unique_ptr<AdcBatteryMonitor> battery_monitor_;
+    std::unique_ptr<IdlePowerManager> power_;
     esp_lcd_panel_handle_t panel_ = nullptr;
 
-    void InitializePowerSaveTimer() {
-        // Initialize power latch to keep board powered immediately
+    // GPIO21 drives the power latch: high keeps the board powered, low lets
+    // the power key's circuit cut it.
+    static void InitializePowerLatch() {
+        // An older firmware held the pin low through deep sleep, and the hold
+        // survives the reset.
+        rtc_gpio_hold_dis(POWER_LATCH_PIN);
         rtc_gpio_init(POWER_LATCH_PIN);
         rtc_gpio_set_direction(POWER_LATCH_PIN, RTC_GPIO_MODE_OUTPUT_ONLY);
         rtc_gpio_set_level(POWER_LATCH_PIN, 1);
+    }
 
-        // PowerSaveTimer: no CPU freq change (-1), sleep after 60s, deep sleep shutdown after 300s (5 minutes)
-        power_save_timer_ = new PowerSaveTimer(-1, 60, 300);
+    // Releases the latch. On battery the board is off before this returns.
+    // On USB it keeps running, so the latch is taken back: it must hold the
+    // power when the cable comes out.
+    static void PowerOff() {
+        rtc_gpio_set_level(POWER_LATCH_PIN, 0);
+        vTaskDelay(pdMS_TO_TICKS(1000));
+        rtc_gpio_set_level(POWER_LATCH_PIN, 1);
+    }
 
-        power_save_timer_->OnEnterSleepMode([this]() {
-            ESP_LOGI(TAG, "Entering sleep mode — dimming backlight");
-            GetDisplay()->SetPowerSaveMode(true);
-            GetBacklight()->SetBrightness(1);
+    // Screen off after 1 min idle, power off after 5 min. The power key turns
+    // the board back on. A board on USB cannot power off; it stays in standby
+    // (wake word off, CPU down-clocked) and a key wakes it.
+    void InitializePower() {
+        InitializePowerLatch();
+        power_ = std::make_unique<IdlePowerManager>(IdlePowerManager::Config{
+            .screen_off_seconds = 60,
+            .standby_seconds = 5 * 60,
+            .power_off = PowerOff,
         });
+    }
 
-        power_save_timer_->OnExitSleepMode([this]() {
-            ESP_LOGI(TAG, "Exiting sleep mode — restoring backlight");
-            GetDisplay()->SetPowerSaveMode(false);
-            GetBacklight()->RestoreBrightness();
-        });
-
-        power_save_timer_->OnShutdownRequest([this]() {
-            ESP_LOGI(TAG, "Deep sleep timeout reached — entering power off state...");
-            GetDisplay()->SetPowerSaveMode(true);
-            GetBacklight()->SetBrightness(0);
-            vTaskDelay(pdMS_TO_TICKS(100)); // Time for display to settle
-            
-            // Khóa/Tắt mạch nguồn
-            ESP_LOGI(TAG, "Shutting down hardware power...");
-            rtc_gpio_set_level(POWER_LATCH_PIN, 0);
-            rtc_gpio_hold_en(POWER_LATCH_PIN); // hold state during sleep
-
-            esp_lcd_panel_disp_on_off(panel_, false);
-            esp_deep_sleep_start();
-        });
-
-        power_save_timer_->SetEnabled(true);
+    void InitializeBattery() {
+        // ADC2_CH6 (GPIO17) behind a 100k/100k divider. GPIO47 is the
+        // charger's open-drain status output: low while charging.
+        battery_monitor_ = std::make_unique<AdcBatteryMonitor>(
+            ADC_UNIT_2, ADC_CHANNEL_6, 100.0f, 100.0f, CHARGE_DETECT_PIN, true);
+        battery_monitor_->OnChargingStatusChanged(
+            [this](bool is_charging) { power_->SetOnBattery(!is_charging); });
     }
 
     void InitializeI2c() {
@@ -177,7 +180,7 @@ private:
 
         ESP_ERROR_CHECK(esp_lcd_panel_disp_on_off(panel_, true));
 
-        display_ = new SpiLcdDisplay(panel_io, panel_, DISPLAY_WIDTH, DISPLAY_HEIGHT,
+        display_ = new AssistantCoreLcdDisplay(panel_io, panel_, DISPLAY_WIDTH, DISPLAY_HEIGHT,
                                      DISPLAY_OFFSET_X, DISPLAY_OFFSET_Y, DISPLAY_MIRROR_X,
                                      DISPLAY_MIRROR_Y, DISPLAY_SWAP_XY);
     }
@@ -185,7 +188,9 @@ private:
     void InitializeButtons() {
         // Boot button: click to enter WiFi config (during startup) or toggle chat
         boot_button_.OnClick([this]() {
-            power_save_timer_->WakeUp();
+            if (power_->WakeUp()) {
+                return;
+            }
             auto& app = Application::GetInstance();
             if (app.GetDeviceState() == kDeviceStateStarting) {
                 EnterWifiConfigMode();
@@ -196,7 +201,9 @@ private:
 
         // Volume Up
         volume_up_button_.OnClick([this]() {
-            power_save_timer_->WakeUp();
+            if (power_->WakeUp()) {
+                return;
+            }
             auto codec = GetAudioCodec();
             auto volume = codec->output_volume() + 10;
             if (volume > 100) {
@@ -207,14 +214,18 @@ private:
         });
 
         volume_up_button_.OnLongPress([this]() {
-            power_save_timer_->WakeUp();
+            if (power_->WakeUp()) {
+                return;
+            }
             GetAudioCodec()->SetOutputVolume(100);
             GetDisplay()->ShowNotification(Lang::Strings::MAX_VOLUME);
         });
 
         // Volume Down
         volume_down_button_.OnClick([this]() {
-            power_save_timer_->WakeUp();
+            if (power_->WakeUp()) {
+                return;
+            }
             auto codec = GetAudioCodec();
             auto volume = codec->output_volume() - 10;
             if (volume < 0) {
@@ -225,7 +236,9 @@ private:
         });
 
         volume_down_button_.OnLongPress([this]() {
-            power_save_timer_->WakeUp();
+            if (power_->WakeUp()) {
+                return;
+            }
             GetAudioCodec()->SetOutputVolume(0);
             GetDisplay()->ShowNotification(Lang::Strings::MUTED);
         });
@@ -236,24 +249,14 @@ public:
         boot_button_(BOOT_BUTTON_GPIO),
         volume_up_button_(VOLUME_UP_BUTTON_GPIO),
         volume_down_button_(VOLUME_DOWN_BUTTON_GPIO) {
-        InitializePowerSaveTimer();
+        InitializePower();
         InitializeI2c();
         InitializeSpi();
         InitializeDisplay();
         InitializeButtons();
         GetBacklight()->RestoreBrightness();
 
-        // Battery monitor: ADC2_CH6 (GPIO17), voltage divider 100k/100k
-        battery_monitor_ = new AdcBatteryMonitor(ADC_UNIT_2, ADC_CHANNEL_6, 100.0f, 100.0f);
-
-        // Link charging status to power save timer
-        battery_monitor_->OnChargingStatusChanged([this](bool is_charging) {
-            if (is_charging) {
-                power_save_timer_->SetEnabled(false);
-            } else {
-                power_save_timer_->SetEnabled(true);
-            }
-        });
+        InitializeBattery();
     }
 
     virtual AudioCodec* GetAudioCodec() override {
@@ -283,28 +286,17 @@ public:
     }
 
     virtual bool GetBatteryLevel(int& level, bool& charging, bool& discharging) override {
-        // Charge detect: GPIO47 (active low when charging)
-        static bool charge_pin_initialized = false;
-        if (!charge_pin_initialized) {
-            gpio_reset_pin(CHARGE_DETECT_PIN);
-            gpio_set_direction(CHARGE_DETECT_PIN, GPIO_MODE_INPUT);
-            gpio_set_pull_mode(CHARGE_DETECT_PIN, GPIO_PULLUP_ONLY);
-            charge_pin_initialized = true;
-        }
-        charging = (gpio_get_level(CHARGE_DETECT_PIN) == 0);
+        charging = battery_monitor_->IsCharging();
         discharging = !charging;
-
-        if (battery_monitor_) {
-            level = battery_monitor_->GetBatteryLevel();
-        } else {
-            level = 100;
-        }
+        level = battery_monitor_->GetBatteryLevel();
         return true;
     }
 
+    // A conversation, including one the wake word or the server starts, ends
+    // the idle cycle.
     virtual void SetPowerSaveLevel(PowerSaveLevel level) override {
         if (level != PowerSaveLevel::LOW_POWER) {
-            power_save_timer_->WakeUp();
+            power_->WakeUp();
         }
         WifiBoard::SetPowerSaveLevel(level);
     }

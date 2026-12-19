@@ -1,16 +1,16 @@
 #ifndef IDLE_CLOCK_DISPLAY_H
 #define IDLE_CLOCK_DISPLAY_H
 
-#include "lcd_display.h"
+#include "assistantcore_lcd_display.h"
 
 // SPI LCD UI of the 2.0" Touch board. It keeps the stock screen (the face in
 // the middle with subtitles, or the WeChat-style chat) and covers it with an
 // idle clock (battery, network, flip-card time and date) while the device
 // idles with no chat text showing.
-class IdleClockDisplay : public SpiLcdDisplay {
+class IdleClockDisplay : public AssistantCoreLcdDisplay {
 public:
-    using SpiLcdDisplay::SpiLcdDisplay;
-    using SpiLcdDisplay::ShowNotification;
+    using AssistantCoreLcdDisplay::AssistantCoreLcdDisplay;
+    using AssistantCoreLcdDisplay::ShowNotification;
 
     void SetupUI() override;
     void SetTheme(Theme* theme) override;

@@ -1,14 +1,14 @@
 #include "adc_battery_monitor.h"
 
-AdcBatteryMonitor::AdcBatteryMonitor(adc_unit_t adc_unit, adc_channel_t adc_channel, float upper_resistor, float lower_resistor, gpio_num_t charging_pin)
-    : charging_pin_(charging_pin) {
+AdcBatteryMonitor::AdcBatteryMonitor(adc_unit_t adc_unit, adc_channel_t adc_channel, float upper_resistor, float lower_resistor, gpio_num_t charging_pin, bool charging_active_low)
+    : charging_pin_(charging_pin), charging_active_low_(charging_active_low) {
     
     // Initialize charging pin (only if it's not NC)
     if (charging_pin_ != GPIO_NUM_NC) {
         gpio_config_t gpio_cfg = {
             .pin_bit_mask = 1ULL << charging_pin,
             .mode = GPIO_MODE_INPUT,
-            .pull_up_en = GPIO_PULLUP_DISABLE,
+            .pull_up_en = charging_active_low ? GPIO_PULLUP_ENABLE : GPIO_PULLUP_DISABLE,
             .pull_down_en = GPIO_PULLDOWN_DISABLE,
             .intr_type = GPIO_INTR_DISABLE,
         };
@@ -31,7 +31,7 @@ AdcBatteryMonitor::AdcBatteryMonitor(adc_unit_t adc_unit, adc_channel_t adc_chan
     if (charging_pin_ != GPIO_NUM_NC) {
         adc_cfg.charging_detect_cb = [](void *user_data) -> bool {
             AdcBatteryMonitor *self = (AdcBatteryMonitor *)user_data;
-            return gpio_get_level(self->charging_pin_) == 1;
+            return self->ReadChargingPin();
         };
         adc_cfg.charging_detect_user_data = this;
     } else {
@@ -77,10 +77,14 @@ bool AdcBatteryMonitor::IsCharging() {
     
     // 回退到GPIO读取或返回默认值
     if (charging_pin_ != GPIO_NUM_NC) {
-        return gpio_get_level(charging_pin_) == 1;
+        return ReadChargingPin();
     }
     
     return false;
+}
+
+bool AdcBatteryMonitor::ReadChargingPin() const {
+    return gpio_get_level(charging_pin_) == (charging_active_low_ ? 0 : 1);
 }
 
 bool AdcBatteryMonitor::IsDischarging() {

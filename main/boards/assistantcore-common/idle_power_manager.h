@@ -1,0 +1,79 @@
+#ifndef IDLE_POWER_MANAGER_H
+#define IDLE_POWER_MANAGER_H
+
+#include "power_save_timer.h"
+
+#include <esp_timer.h>
+
+#include <atomic>
+#include <cstdint>
+#include <functional>
+
+// Idle power policy of the Assistant Core battery boards. Both stages count
+// from the last activity (a key, a touch or a conversation) and run only on
+// battery:
+//
+//   screen_off_seconds   backlight off, panel asleep, face frozen
+//   standby_seconds      wake word off (the codec then closes on its own),
+//                        CPU down-clocked to 40 MHz; Wi-Fi and the MQTT
+//                        session stay up, so waking takes no reconnect
+//
+// A board with a power latch passes power_off: it runs at the standby
+// deadline, after standby is in place. If the board is still running a second
+// later, USB is powering it, so it stays in standby and tries again later.
+//
+// Automatic light sleep stays off on purpose. PowerSaveTimer counts on an
+// esp_timer with skip_unhandled_events, which does not wake the chip out of
+// light sleep, so light sleep would stretch both deadlines. CPU frequency
+// scaling has no such effect. It needs CONFIG_PM_ENABLE.
+//
+// The portal's sleep settings (sleep_mode, sleep_dim_min, sleep_off_min)
+// override the two deadlines through PowerSaveTimer.
+class IdlePowerManager {
+public:
+    struct Config {
+        int screen_off_seconds = 60;
+        int standby_seconds = 300;
+        std::function<void()> power_off;
+    };
+
+    explicit IdlePowerManager(Config config);
+    ~IdlePowerManager();
+
+    IdlePowerManager(const IdlePowerManager&) = delete;
+    IdlePowerManager& operator=(const IdlePowerManager&) = delete;
+
+    // Call on every key press, touch or conversation start. Returns true when
+    // the screen was off: the input only woke the device and should not act.
+    bool WakeUp();
+
+    // The stages run only on battery; charging wakes the device and keeps it on.
+    void SetOnBattery(bool on_battery);
+
+private:
+    Config config_;
+    PowerSaveTimer timer_;
+    esp_timer_handle_t retry_timer_ = nullptr;
+
+    // Screen off or standby. Set from the timer and main tasks, cleared by
+    // the first input that wakes the device.
+    std::atomic<bool> low_power_{false};
+    // Bumped on every wake; a queued stage from an older idle cycle is dropped.
+    std::atomic<uint32_t> generation_{0};
+
+    // Main task only.
+    bool standby_ = false;
+    bool wake_word_was_running_ = false;
+
+    bool RequestExit();
+    void ScheduleStandby(uint32_t generation);
+    void EnterScreenOff(uint32_t generation);
+    void TurnScreenOff();
+    void EnterStandby(uint32_t generation);
+    void TryPowerOff(uint32_t generation);
+    void ExitLowPower();
+    void ArmRetry(int seconds);
+    static void SetCpuStandby(bool standby);
+};
+
+#endif  // IDLE_POWER_MANAGER_H
