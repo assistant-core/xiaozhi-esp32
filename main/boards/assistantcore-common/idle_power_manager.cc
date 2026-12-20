@@ -118,7 +118,7 @@ void IdlePowerManager::EnterStandby(uint32_t generation) {
         return;
     }
     auto& app = Application::GetInstance();
-    if (!app.CanEnterSleepMode()) {
+    if (!app.CanEnterSleepMode() || (config_.keep_awake && config_.keep_awake())) {
         ArmRetry(kStandbyRetrySeconds);
         return;
     }

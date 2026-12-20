@@ -8,6 +8,8 @@
 #include "i2c_device.h"
 #include "idle_power_manager.h"
 #include "mcp_server.h"
+#include "media_player.h"
+#include "media_tools.h"
 #include "settings.h"
 #include "weather_service.h"
 #include "wifi_board.h"
@@ -156,7 +158,19 @@ private:
             .standby_seconds = 5 * 60,
             .power_off = nullptr,
             .on_wake = []() { WeatherService::GetInstance().Kick(); },
+            .keep_awake = []() { return MediaPlayer::GetInstance().IsActive(); },
         });
+    }
+
+    // Music played on the device itself. It plays only while the
+    // device is idle: a conversation pauses it.
+    void InitializeMedia() {
+        MediaPlayer::GetInstance().Initialize({
+            .can_play =
+                []() { return Application::GetInstance().GetDeviceState() == kDeviceStateIdle; },
+            .on_change = [this]() { display_->RefreshMedia(); },
+        });
+        RegisterMediaTools();
     }
 
     // The idle clock's weather. It is fetched only while someone can see it:
@@ -403,6 +417,7 @@ public:
 
         InitializeBattery();
         InitializeWeather();
+        InitializeMedia();
     }
 
     Cst816x *GetTouchpad() {

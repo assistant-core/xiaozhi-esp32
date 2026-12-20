@@ -4,10 +4,13 @@
 #include "assets/lang_config.h"
 #include "board.h"
 #include "lvgl_theme.h"
+#include "media_player.h"
 #include "weather_service.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <ctime>
+#include <string>
 #include <string_view>
 
 namespace {
@@ -277,6 +280,7 @@ void IdleClockDisplay::SetupUI() {
     lv_label_set_text(clock_range_label_, "");
     lv_obj_add_flag(clock_weather_row_, LV_OBJ_FLAG_HIDDEN);
 
+    SetupMediaUI();
     ApplyClockTheme(current_theme_);
 
     // The low battery warning stays on top.
@@ -311,6 +315,24 @@ void IdleClockDisplay::ApplyClockTheme(Theme* theme) {
     lv_obj_set_style_image_recolor(clock_weather_icon_, lv_color_hex(palette.digit), 0);
     lv_obj_set_style_image_recolor_opa(clock_weather_icon_, palette.icon_tint, 0);
     clock_battery_level_ = -2;  // recolor the battery on the next refresh
+
+    // The player screen: the same background, the bars from the hour card's
+    // color to the minute card's.
+    lv_obj_set_style_bg_color(media_box_, lv_color_hex(palette.background), 0);
+    lv_obj_set_style_text_color(media_icon_, lv_color_hex(palette.colon), 0);
+    lv_obj_set_style_text_color(media_time_, lv_color_hex(palette.muted), 0);
+    lv_obj_set_style_text_color(media_title_, lv_color_hex(palette.text), 0);
+    lv_obj_set_style_text_color(media_lyric_, lv_color_hex(palette.text), 0);
+    lv_obj_set_style_text_color(media_next_lyric_, lv_color_hex(palette.muted), 0);
+    for (int i = 0; i < kMediaBars; i++) {
+        lv_color_t color =
+            lv_color_mix(lv_color_hex(palette.minute_card), lv_color_hex(palette.hour_card),
+                         static_cast<uint8_t>(255 * i / (kMediaBars - 1)));
+        if (clock_night_) {
+            color = lv_color_hex(palette.digit);
+        }
+        lv_obj_set_style_bg_color(media_bars_[i], color, 0);
+    }
 }
 
 // Every device state change sets the status, so the clock hides as listening starts.
@@ -441,21 +463,29 @@ void IdleClockDisplay::RefreshIdleClock(bool force) {
     const bool visible = idle && tm_now.tm_year >= kFirstValidYear - 1900 &&
                          ChatAreaEmpty() &&
                          lv_obj_has_flag(notification_label_, LV_OBJ_FLAG_HIDDEN);
+    // While music plays, the player screen covers the screen instead.
+    const bool media = visible && MediaPlayer::GetInstance().IsActive();
     const bool was_visible = clock_visible_;
     if (visible != clock_visible_) {
         clock_visible_ = visible;
         force = true;
         if (visible) {
-            lv_obj_remove_flag(clock_box_, LV_OBJ_FLAG_HIDDEN);
             WeatherService::GetInstance().Kick();  // fetches only if one is due
         } else {
-            lv_obj_add_flag(clock_box_, LV_OBJ_FLAG_HIDDEN);
             if (clock_paused_gif_ && gif_controller_ && !gif_controller_->IsPlaying()) {
                 gif_controller_->Resume();
             }
             clock_paused_gif_ = false;
         }
     }
+    if (lv_obj_has_flag(clock_box_, LV_OBJ_FLAG_HIDDEN) == (visible && !media)) {
+        if (visible && !media) {
+            lv_obj_remove_flag(clock_box_, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(clock_box_, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+    ShowMedia(media);
     if (!visible) {
         return;
     }
@@ -494,4 +524,178 @@ void IdleClockDisplay::RefreshIdleClock(bool force) {
     lv_label_set_text(clock_date_label_, text);
     // Once a minute: a reading that has grown too old hides here.
     RefreshWeather();
+}
+
+// The player screen: what plays, how long, a spectrum, and the lyrics when
+// the track has them. A 15 fps LVGL timer draws it while it shows and the
+// screen is on.
+void IdleClockDisplay::SetupMediaUI() {
+    media_box_ = CreateBox(lv_screen_active());
+    lv_obj_set_size(media_box_, LV_PCT(100), LV_PCT(100));
+    lv_obj_set_style_bg_opa(media_box_, LV_OPA_COVER, 0);
+    lv_obj_set_flex_flow(media_box_, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(media_box_, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_CENTER,
+                          LV_FLEX_ALIGN_CENTER);
+    lv_obj_add_flag(media_box_, LV_OBJ_FLAG_HIDDEN);
+
+    // A symbol for music, radio or buffering, and the time played.
+    lv_obj_t* header = CreateBox(media_box_);
+    lv_obj_set_size(header, LV_PCT(80), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(header, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(header, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER,
+                          LV_FLEX_ALIGN_CENTER);
+    media_icon_ = lv_label_create(header);
+    lv_obj_set_style_text_font(media_icon_, &lv_font_montserrat_14, 0);
+    lv_label_set_text(media_icon_, "");
+    media_time_ = lv_label_create(header);
+    lv_obj_set_style_text_font(media_time_, &lv_font_montserrat_14, 0);
+    lv_label_set_text(media_time_, "");
+
+    media_title_ = lv_label_create(media_box_);
+    lv_obj_set_width(media_title_, LV_PCT(85));
+    lv_obj_set_style_text_align(media_title_, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(media_title_, LV_LABEL_LONG_MODE_SCROLL_CIRCULAR);
+    lv_label_set_text(media_title_, "");
+
+    // The bars stand on the bottom of their row and grow up.
+    const int row_w = width_ * 84 / 100;
+    const int gap = 4;
+    media_bar_max_ = height_ * 32 / 100;
+    lv_obj_t* bars = CreateBox(media_box_);
+    lv_obj_set_size(bars, row_w, media_bar_max_);
+    lv_obj_set_flex_flow(bars, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(bars, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
+    lv_obj_set_style_pad_column(bars, gap, 0);
+    const int bar_w = (row_w - gap * (kMediaBars - 1)) / kMediaBars;
+    for (auto& bar : media_bars_) {
+        bar = CreateBox(bars);
+        lv_obj_set_size(bar, bar_w, 3);
+        lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
+        lv_obj_set_style_radius(bar, 2, 0);
+    }
+
+    media_lyric_ = lv_label_create(media_box_);
+    lv_obj_set_width(media_lyric_, LV_PCT(90));
+    lv_obj_set_style_text_align(media_lyric_, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(media_lyric_, LV_LABEL_LONG_MODE_WRAP);
+    lv_label_set_text(media_lyric_, "");
+    lv_obj_add_flag(media_lyric_, LV_OBJ_FLAG_HIDDEN);
+
+    media_next_lyric_ = lv_label_create(media_box_);
+    lv_obj_set_width(media_next_lyric_, LV_PCT(90));
+    lv_obj_set_style_text_align(media_next_lyric_, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(media_next_lyric_, LV_LABEL_LONG_MODE_DOTS);
+    lv_label_set_text(media_next_lyric_, "");
+    lv_obj_add_flag(media_next_lyric_, LV_OBJ_FLAG_HIDDEN);
+
+    media_timer_ = lv_timer_create(
+        [](lv_timer_t* timer) {
+            static_cast<IdleClockDisplay*>(lv_timer_get_user_data(timer))->UpdateMedia();
+        },
+        66, this);
+    lv_timer_pause(media_timer_);
+}
+
+void IdleClockDisplay::RefreshMedia() { RefreshIdleClock(true); }
+
+void IdleClockDisplay::SetPowerSaveMode(bool on) {
+    AssistantCoreLcdDisplay::SetPowerSaveMode(on);
+    DisplayLockGuard lock(this);
+    screen_asleep_ = on;
+    UpdateMediaTimer();
+}
+
+// Display lock held.
+void IdleClockDisplay::ShowMedia(bool show) {
+    if (media_box_ == nullptr || show == media_shown_) {
+        return;
+    }
+    media_shown_ = show;
+    if (show) {
+        media_title_shown_.clear();
+        media_icon_shown_ = nullptr;
+        media_lyric_index_ = -2;
+        media_second_ = UINT32_MAX;
+        lv_obj_remove_flag(media_box_, LV_OBJ_FLAG_HIDDEN);
+        UpdateMedia();
+    } else {
+        lv_obj_add_flag(media_box_, LV_OBJ_FLAG_HIDDEN);
+    }
+    UpdateMediaTimer();
+}
+
+// Display lock held. Draw only what someone can see.
+void IdleClockDisplay::UpdateMediaTimer() {
+    if (media_timer_ == nullptr) {
+        return;
+    }
+    const bool run = media_shown_ && !screen_asleep_;
+    MediaPlayer::GetInstance().SetSpectrumEnabled(run);
+    if (run) {
+        lv_timer_resume(media_timer_);
+    } else {
+        lv_timer_pause(media_timer_);
+    }
+}
+
+// Display lock held (the LVGL timer runs under it).
+void IdleClockDisplay::UpdateMedia() {
+    auto& player = MediaPlayer::GetInstance();
+    auto status = player.GetStatus();
+
+    if (status.title != media_title_shown_) {
+        media_title_shown_ = status.title;
+        lv_label_set_text(media_title_, status.title.c_str());
+    }
+    const char* icon = status.state == MediaState::kBuffering ? LV_SYMBOL_REFRESH
+                       : status.live                          ? LV_SYMBOL_VOLUME_MAX
+                                                              : LV_SYMBOL_AUDIO;
+    if (icon != media_icon_shown_) {
+        media_icon_shown_ = icon;
+        lv_label_set_text(media_icon_, icon);
+    }
+    uint32_t second = status.position_ms / 1000;
+    if (second != media_second_) {
+        media_second_ = second;
+        if (second >= 3600) {
+            lv_label_set_text_fmt(media_time_, "%u:%02u:%02u", static_cast<unsigned>(second / 3600),
+                                  static_cast<unsigned>(second / 60 % 60),
+                                  static_cast<unsigned>(second % 60));
+        } else {
+            lv_label_set_text_fmt(media_time_, "%u:%02u", static_cast<unsigned>(second / 60),
+                                  static_cast<unsigned>(second % 60));
+        }
+    }
+
+    static_assert(kMediaBars == MediaPlayer::kSpectrumBars);
+    uint8_t levels[kMediaBars];
+    player.GetSpectrum(levels);
+    for (int i = 0; i < kMediaBars; i++) {
+        int h = std::max(3, levels[i] * media_bar_max_ / 255);
+        if (lv_obj_get_height(media_bars_[i]) != h) {
+            lv_obj_set_height(media_bars_[i], h);
+        }
+    }
+
+    if (!player.HasLyrics()) {
+        if (media_lyric_index_ != -2) {
+            media_lyric_index_ = -2;
+            lv_obj_add_flag(media_lyric_, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(media_next_lyric_, LV_OBJ_FLAG_HIDDEN);
+        }
+        return;
+    }
+    int index;
+    std::string current;
+    std::string next;
+    player.GetLyrics(status.position_ms, &index, &current, &next);
+    if (index != media_lyric_index_) {
+        if (media_lyric_index_ == -2) {
+            lv_obj_remove_flag(media_lyric_, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_remove_flag(media_next_lyric_, LV_OBJ_FLAG_HIDDEN);
+        }
+        media_lyric_index_ = index;
+        lv_label_set_text(media_lyric_, current.c_str());
+        lv_label_set_text(media_next_lyric_, next.c_str());
+    }
 }

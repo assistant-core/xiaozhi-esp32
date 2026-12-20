@@ -4,11 +4,15 @@
 #include "assistantcore_lcd_display.h"
 
 #include <atomic>
+#include <cstdint>
+#include <string>
 
 // SPI LCD UI of the 2.0" Touch board. It keeps the stock screen (the face in
 // the middle with subtitles, or the WeChat-style chat) and covers it with an
 // idle clock (battery, network, flip-card time, date and the weather from
-// WeatherService) while the device idles with no chat text showing.
+// WeatherService) while the device idles with no chat text showing. While
+// MediaPlayer plays, a player screen takes the clock's place: the title, a
+// spectrum and the lyrics.
 class IdleClockDisplay : public AssistantCoreLcdDisplay {
 public:
     using AssistantCoreLcdDisplay::AssistantCoreLcdDisplay;
@@ -22,12 +26,16 @@ public:
     void SetChatMessage(const char* role, const char* content) override;
     void RemoveChatMessage(const char* role, const char* content) override;
     void ClearChatMessages() override;
+    void SetPowerSaveMode(bool on) override;
 
     // Shows the latest WeatherService reading, or hides the weather when there
     // is none. Any task.
     void RefreshWeather();
 
     bool ClockVisible() const { return clock_visible_; }
+
+    // MediaPlayer started, paused, resumed or stopped. Any task.
+    void RefreshMedia();
 
     // One card of the flip clock. Public so the animation callbacks can use it.
     struct ClockDigit {
@@ -59,10 +67,31 @@ private:
     bool clock_paused_gif_ = false;
     int clock_minute_ = -1;
 
+    static constexpr int kMediaBars = 16;
+    lv_obj_t* media_box_ = nullptr;
+    lv_obj_t* media_icon_ = nullptr;
+    lv_obj_t* media_time_ = nullptr;
+    lv_obj_t* media_title_ = nullptr;
+    lv_obj_t* media_bars_[kMediaBars] = {};
+    lv_obj_t* media_lyric_ = nullptr;
+    lv_obj_t* media_next_lyric_ = nullptr;
+    lv_timer_t* media_timer_ = nullptr;
+    int media_bar_max_ = 0;
+    int media_lyric_index_ = -2;
+    uint32_t media_second_ = UINT32_MAX;
+    const char* media_icon_shown_ = nullptr;
+    std::string media_title_shown_;
+    bool media_shown_ = false;
+    bool screen_asleep_ = false;
+
     void ApplyClockTheme(Theme* theme);
     bool ChatAreaEmpty();
     void RefreshIdleClock(bool force = false);
     void RefreshClockHeader();
+    void SetupMediaUI();
+    void ShowMedia(bool show);
+    void UpdateMediaTimer();
+    void UpdateMedia();
 };
 
 #endif  // IDLE_CLOCK_DISPLAY_H
