@@ -37,6 +37,9 @@ public:
         std::function<void()> power_off;
         // Runs on the main task once a wake has turned the screen back on.
         std::function<void()> on_wake;
+        // While true, standby waits: something (music) needs the full CPU and
+        // the codec. The screen still turns off.
+        std::function<bool()> keep_awake;
     };
 
     explicit IdlePowerManager(Config config);
