@@ -173,6 +173,9 @@ void IdlePowerManager::ExitLowPower() {
     auto& board = Board::GetInstance();
     board.GetDisplay()->SetPowerSaveMode(false);
     board.GetBacklight()->RestoreBrightness();
+    if (config_.on_wake) {
+        config_.on_wake();
+    }
 }
 
 void IdlePowerManager::ArmRetry(int seconds) {

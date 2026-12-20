@@ -10,7 +10,8 @@
                 "CONFIG_USE_DEVICE_AEC=y",
                 "CONFIG_PM_ENABLE=y",
                 "CONFIG_COMPILER_OPTIMIZATION_PERF=y",
-                "CONFIG_LV_FONT_MONTSERRAT_48=y"
+                "CONFIG_LV_FONT_MONTSERRAT_48=y",
+                "CONFIG_LV_FONT_MONTSERRAT_24=y"
             ]
         }
     ]

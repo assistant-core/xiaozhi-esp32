@@ -7,7 +7,9 @@
 #include "config.h"
 #include "i2c_device.h"
 #include "idle_power_manager.h"
+#include "mcp_server.h"
 #include "settings.h"
+#include "weather_service.h"
 #include "wifi_board.h"
 
 #include <driver/gpio.h>
@@ -153,7 +155,31 @@ private:
             .screen_off_seconds = 60,
             .standby_seconds = 5 * 60,
             .power_off = nullptr,
+            .on_wake = []() { WeatherService::GetInstance().Kick(); },
         });
+    }
+
+    // The idle clock's weather. It is fetched only while someone can see it:
+    // the screen on and the device idle, so never during a conversation.
+    void InitializeWeather() {
+        WeatherService::GetInstance().Start({
+            .can_fetch =
+                [this]() {
+                    return !power_->IsLowPower() &&
+                           Application::GetInstance().GetDeviceState() == kDeviceStateIdle;
+                },
+            .on_update = [this]() { display_->RefreshWeather(); },
+        });
+
+        McpServer::GetInstance().AddTool(
+            "self.weather.set_city",
+            "Set the city whose weather the idle clock shows, for example \"Đà Nẵng\". "
+            "An empty city goes back to finding the place from the device's internet address.",
+            PropertyList({Property("city", kPropertyTypeString, std::string(""))}),
+            [](const PropertyList& properties) -> ReturnValue {
+                WeatherService::GetInstance().SetCity(properties["city"].value<std::string>());
+                return true;
+            });
     }
 
     void InitializeBattery() {
@@ -376,6 +402,7 @@ public:
         GetBacklight()->RestoreBrightness();
 
         InitializeBattery();
+        InitializeWeather();
     }
 
     Cst816x *GetTouchpad() {
