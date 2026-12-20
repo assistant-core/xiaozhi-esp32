@@ -1,0 +1,99 @@
+#ifndef WEATHER_SERVICE_H
+#define WEATHER_SERVICE_H
+
+#include "weather_icons.h"
+
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+
+#include <cstdint>
+#include <functional>
+#include <mutex>
+#include <string>
+
+// Current weather for the idle clock, from Open-Meteo (CC BY 4.0, no key).
+//
+// The place is a city the owner set (looked up with Open-Meteo geocoding) or,
+// with no city set, the device's internet address (ipinfo.io), refreshed once
+// a day. Hà Nội stands in when neither works. The forecast is fetched once an
+// hour; a failure retries after 1, 2, 4 ... minutes, up to the hour. A
+// reading older than three hours is not shown.
+//
+// Fetches run on their own task, and only when can_fetch says so: the board
+// passes "screen on and idle", so a screen nobody sees costs no TLS
+// handshake at 40 MHz, and a conversation is never slowed. Kick() asks for a
+// fetch now if one is due, for when the clock comes back into view.
+struct WeatherReading {
+    std::string place;  // as Open-Meteo names it, in the UI language
+    int temp_c = 0;     // rounded
+    int high_c = 0;
+    int low_c = 0;
+    bool has_range = false;
+    int rain_pct = -1;  // today's highest chance of rain, -1 if unknown
+    int wmo_code = 0;
+    bool is_day = true;
+};
+
+class WeatherService {
+public:
+    struct Config {
+        std::function<bool()> can_fetch;
+        std::function<void()> on_update;  // called from the weather task
+    };
+
+    static WeatherService& GetInstance() {
+        static WeatherService instance;
+        return instance;
+    }
+
+    WeatherService(const WeatherService&) = delete;
+    WeatherService& operator=(const WeatherService&) = delete;
+
+    void Start(Config config);
+    void Kick();
+
+    // False with no reading, or one too old to show.
+    bool GetReading(WeatherReading* out);
+
+    // The city the owner set, or "" to locate by internet address.
+    std::string GetCity();
+    void SetCity(const std::string& city);
+
+    static weather_icon_t IconFor(int wmo_code, bool is_day);
+
+private:
+    WeatherService() = default;
+
+    struct Place {
+        std::string name;
+        std::string latitude;
+        std::string longitude;
+        bool by_ip = false;
+        int64_t located_us = 0;
+    };
+
+    Config config_;
+    TaskHandle_t task_ = nullptr;
+
+    std::mutex mutex_;  // guards everything below
+    std::string city_;
+    uint32_t generation_ = 0;  // bumped when the city changes
+    bool place_valid_ = false;
+    Place place_;
+    bool reading_valid_ = false;
+    WeatherReading reading_;
+    int64_t fetched_us_ = 0;
+    int64_t next_us_ = 0;
+    int fails_ = 0;
+
+    static void TaskEntry(void* arg);
+    void Run();
+    void Cycle();
+    bool Locate(Place* place, bool* not_found);
+    bool LocateCity(const std::string& city, Place* place, bool* not_found);
+    bool LocateByIp(Place* place);
+    bool FetchForecast(const Place& place, WeatherReading* reading);
+    void Fail(bool wait_full_interval);
+};
+
+#endif  // WEATHER_SERVICE_H

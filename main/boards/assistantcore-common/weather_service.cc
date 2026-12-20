@@ -1,0 +1,405 @@
+#include "weather_service.h"
+
+#include "assets/lang_config.h"
+#include "board.h"
+#include "settings.h"
+
+#include <cJSON.h>
+#include <esp_log.h>
+#include <esp_timer.h>
+
+#include <cctype>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <string_view>
+
+#define TAG "Weather"
+
+namespace {
+
+constexpr int64_t kMinuteUs = 60LL * 1000 * 1000;
+constexpr int64_t kIntervalUs = 60 * kMinuteUs;
+constexpr int64_t kStaleUs = 3 * 60 * kMinuteUs;
+constexpr int64_t kIpPlaceRefreshUs = 24 * 60 * kMinuteUs;
+constexpr int64_t kFirstRetryUs = kMinuteUs;
+constexpr int kHttpTimeoutMs = 10000;
+constexpr size_t kCityMax = 64;
+// A fetch that is due waits for can_fetch; look again this often.
+constexpr TickType_t kRecheckTicks = pdMS_TO_TICKS(60 * 1000);
+
+constexpr bool kVietnamese = std::string_view(Lang::CODE).starts_with("vi");
+constexpr const char* kLanguage = kVietnamese ? "vi" : "en";
+
+struct JsonDeleter {
+    void operator()(cJSON* json) const { cJSON_Delete(json); }
+};
+using JsonPtr = std::unique_ptr<cJSON, JsonDeleter>;
+
+std::string UrlEncode(const std::string& value) {
+    static constexpr char kHex[] = "0123456789ABCDEF";
+    std::string out;
+    for (unsigned char c : value) {
+        if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') {
+            out += static_cast<char>(c);
+        } else {
+            out += '%';
+            out += kHex[c >> 4];
+            out += kHex[c & 0x0F];
+        }
+    }
+    return out;
+}
+
+bool HttpGet(const std::string& url, std::string* body) {
+    auto network = Board::GetInstance().GetNetwork();
+    if (network == nullptr) {
+        return false;
+    }
+    auto http = network->CreateHttp();
+    http->SetTimeout(kHttpTimeoutMs);
+    http->SetHeader("Accept", "application/json");
+    if (auto opened = http->Open("GET", url); !opened) {
+        ESP_LOGW(TAG, "GET %s: %s", url.c_str(), opened.error().ToString().c_str());
+        return false;
+    }
+    auto status = http->GetStatusCode();
+    if (!status || *status != 200) {
+        ESP_LOGW(TAG, "GET %s: status %d", url.c_str(), status ? *status : -1);
+        http->Close();
+        return false;
+    }
+    *body = http->ReadAll();
+    http->Close();
+    return true;
+}
+
+std::string FormatCoordinate(double value) {
+    char text[16];
+    snprintf(text, sizeof(text), "%.4f", value);
+    return text;
+}
+
+// The first number of an array member of daily, such as daily.temperature_2m_max[0].
+bool FirstDaily(cJSON* daily, const char* name, double* out) {
+    cJSON* values = cJSON_GetObjectItem(daily, name);
+    cJSON* first = cJSON_IsArray(values) ? cJSON_GetArrayItem(values, 0) : nullptr;
+    if (!cJSON_IsNumber(first)) {
+        return false;
+    }
+    *out = first->valuedouble;
+    return true;
+}
+
+}  // namespace
+
+void WeatherService::Start(Config config) {
+    if (task_ != nullptr) {
+        return;
+    }
+    config_ = std::move(config);
+    {
+        Settings settings("weather");
+        std::lock_guard<std::mutex> lock(mutex_);
+        city_ = settings.GetString("city");
+    }
+    // TLS needs the stack. It stays in internal RAM: NVS reads run on it.
+    xTaskCreate(TaskEntry, "weather", 8192, this, 2, &task_);
+}
+
+void WeatherService::Kick() {
+    if (task_ != nullptr) {
+        xTaskNotifyGive(task_);
+    }
+}
+
+bool WeatherService::GetReading(WeatherReading* out) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!reading_valid_ || esp_timer_get_time() - fetched_us_ > kStaleUs) {
+        return false;
+    }
+    *out = reading_;
+    return true;
+}
+
+std::string WeatherService::GetCity() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return city_;
+}
+
+void WeatherService::SetCity(const std::string& city) {
+    std::string trimmed = city.substr(0, kCityMax);
+    {
+        Settings settings("weather", true);
+        if (trimmed.empty()) {
+            settings.EraseKey("city");
+        } else {
+            settings.SetString("city", trimmed);
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        city_ = trimmed;
+        generation_++;
+        place_valid_ = false;
+        reading_valid_ = false;
+        next_us_ = 0;
+        fails_ = 0;
+    }
+    ESP_LOGI(TAG, "City: %s", trimmed.empty() ? "(by internet address)" : trimmed.c_str());
+    if (config_.on_update) {
+        config_.on_update();
+    }
+    Kick();
+}
+
+weather_icon_t WeatherService::IconFor(int wmo_code, bool is_day) {
+    switch (wmo_code) {
+    case 0:
+        return is_day ? WEATHER_ICON_SUN : WEATHER_ICON_MOON;
+    case 1:
+        return is_day ? WEATHER_ICON_SUN_SMALL_CLOUD : WEATHER_ICON_MOON;
+    case 2:
+        return is_day ? WEATHER_ICON_SUN_CLOUD : WEATHER_ICON_CLOUD;
+    case 45:
+    case 48:
+        return WEATHER_ICON_FOG;
+    case 51: case 53: case 55: case 56: case 57:  // drizzle
+    case 61: case 63: case 66: case 67:           // rain, freezing rain
+        return WEATHER_ICON_RAIN;
+    case 65:
+    case 82:
+        return WEATHER_ICON_HEAVY_RAIN;
+    case 80:
+    case 81:
+        return is_day ? WEATHER_ICON_SUN_RAIN : WEATHER_ICON_RAIN;
+    case 71: case 73: case 75: case 77: case 85: case 86:
+        return WEATHER_ICON_SNOW;
+    case 95:
+    case 96:
+    case 99:
+        return WEATHER_ICON_THUNDER;
+    default:  // 3 overcast, and any code WMO adds later
+        return WEATHER_ICON_CLOUD;
+    }
+}
+
+void WeatherService::TaskEntry(void* arg) {
+    static_cast<WeatherService*>(arg)->Run();
+}
+
+void WeatherService::Run() {
+    while (true) {
+        const int64_t now = esp_timer_get_time();
+        int64_t next;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            next = next_us_;
+        }
+        TickType_t wait = kRecheckTicks;
+        if (now >= next) {
+            if (config_.can_fetch && config_.can_fetch()) {
+                Cycle();
+                continue;
+            }
+        } else {
+            const TickType_t until_due = pdMS_TO_TICKS((next - now) / 1000) + 1;
+            wait = until_due < wait ? until_due : wait;
+        }
+        ulTaskNotifyTake(pdTRUE, wait);
+    }
+}
+
+void WeatherService::Cycle() {
+    const int64_t now = esp_timer_get_time();
+    Place place;
+    bool have_place;
+    uint32_t generation;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        generation = generation_;
+        have_place = place_valid_ && (!place_.by_ip || now - place_.located_us < kIpPlaceRefreshUs);
+        place = place_;
+    }
+
+    bool keep_place = false;
+    if (!have_place) {
+        bool not_found = false;
+        if (Locate(&place, &not_found)) {
+            keep_place = true;
+        } else if (!GetCity().empty()) {
+            // An unknown city stays unknown until the owner changes it.
+            Fail(not_found);
+            return;
+        } else {
+            ESP_LOGW(TAG, "No place by internet address: Hà Nội for now");
+            place = Place{kVietnamese ? "Hà Nội" : "Hanoi", "21.0245", "105.8412", true, now};
+        }
+    }
+
+    // A conversation may have started while locating: keep the place and
+    // leave the forecast for when the device is idle again.
+    if (config_.can_fetch && !config_.can_fetch()) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (keep_place && generation == generation_) {
+            place_ = place;
+            place_valid_ = true;
+        }
+        return;  // next_us_ is still due, so the next idle check fetches
+    }
+
+    WeatherReading reading;
+    if (!FetchForecast(place, &reading)) {
+        Fail(false);
+        return;
+    }
+    reading.place = place.name;
+    ESP_LOGI(TAG, "%s: %d C, code %d, %d..%d C, rain %d%%", place.name.c_str(), reading.temp_c,
+             reading.wmo_code, reading.low_c, reading.high_c, reading.rain_pct);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (generation != generation_) {
+            return;  // the city changed meanwhile: this reading is for the old one
+        }
+        if (keep_place) {
+            place_ = place;
+            place_valid_ = true;
+        }
+        reading_ = reading;
+        reading_valid_ = true;
+        fetched_us_ = now;
+        fails_ = 0;
+        next_us_ = now + kIntervalUs;
+    }
+    if (config_.on_update) {
+        config_.on_update();
+    }
+}
+
+void WeatherService::Fail(bool wait_full_interval) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    fails_++;
+    int64_t delay = kIntervalUs;
+    if (!wait_full_interval && fails_ <= 8) {
+        const int64_t backoff = kFirstRetryUs << (fails_ - 1);
+        delay = backoff < delay ? backoff : delay;
+    }
+    next_us_ = esp_timer_get_time() + delay;
+    ESP_LOGW(TAG, "Fetch failed (%d in a row), next try in %lld min", fails_, delay / kMinuteUs);
+}
+
+bool WeatherService::Locate(Place* place, bool* not_found) {
+    const std::string city = GetCity();
+    if (!city.empty()) {
+        return LocateCity(city, place, not_found);
+    }
+    return LocateByIp(place);
+}
+
+bool WeatherService::LocateCity(const std::string& city, Place* place, bool* not_found) {
+    std::string body;
+    const std::string url = "https://geocoding-api.open-meteo.com/v1/search?name=" +
+                            UrlEncode(city) + "&count=1&format=json&language=" + kLanguage;
+    if (!HttpGet(url, &body)) {
+        return false;
+    }
+    JsonPtr root(cJSON_Parse(body.c_str()));
+    cJSON* results = root ? cJSON_GetObjectItem(root.get(), "results") : nullptr;
+    cJSON* first = cJSON_IsArray(results) ? cJSON_GetArrayItem(results, 0) : nullptr;
+    cJSON* name = first ? cJSON_GetObjectItem(first, "name") : nullptr;
+    cJSON* latitude = first ? cJSON_GetObjectItem(first, "latitude") : nullptr;
+    cJSON* longitude = first ? cJSON_GetObjectItem(first, "longitude") : nullptr;
+    if (!cJSON_IsString(name) || !cJSON_IsNumber(latitude) || !cJSON_IsNumber(longitude)) {
+        ESP_LOGW(TAG, "City not found: %s", city.c_str());
+        *not_found = root != nullptr;
+        return false;
+    }
+    place->name = name->valuestring;
+    place->latitude = FormatCoordinate(latitude->valuedouble);
+    place->longitude = FormatCoordinate(longitude->valuedouble);
+    place->by_ip = false;
+    place->located_us = esp_timer_get_time();
+    return true;
+}
+
+// ipinfo.io gives the coordinates and an English city name. Open-Meteo
+// geocoding then names the city in the UI language ("Thành phố Hồ Chí Minh"),
+// if it finds a place of that name in the same country.
+bool WeatherService::LocateByIp(Place* place) {
+    std::string body;
+    if (!HttpGet("https://ipinfo.io/json", &body)) {
+        return false;
+    }
+    JsonPtr root(cJSON_Parse(body.c_str()));
+    cJSON* loc = root ? cJSON_GetObjectItem(root.get(), "loc") : nullptr;
+    cJSON* city = root ? cJSON_GetObjectItem(root.get(), "city") : nullptr;
+    cJSON* country = root ? cJSON_GetObjectItem(root.get(), "country") : nullptr;
+    if (!cJSON_IsString(loc) || !cJSON_IsString(city)) {
+        ESP_LOGW(TAG, "No location for this internet address");  // e.g. a private address
+        return false;
+    }
+    const std::string_view loc_text(loc->valuestring);
+    const size_t comma = loc_text.find(',');
+    if (comma == std::string_view::npos) {
+        return false;
+    }
+    place->latitude = std::string(loc_text.substr(0, comma));
+    place->longitude = std::string(loc_text.substr(comma + 1));
+    place->name = city->valuestring;
+    place->by_ip = true;
+    place->located_us = esp_timer_get_time();
+
+    const std::string url = "https://geocoding-api.open-meteo.com/v1/search?name=" +
+                            UrlEncode(place->name) + "&count=1&format=json&language=" + kLanguage;
+    if (HttpGet(url, &body)) {
+        JsonPtr names(cJSON_Parse(body.c_str()));
+        cJSON* results = names ? cJSON_GetObjectItem(names.get(), "results") : nullptr;
+        cJSON* first = cJSON_IsArray(results) ? cJSON_GetArrayItem(results, 0) : nullptr;
+        cJSON* name = first ? cJSON_GetObjectItem(first, "name") : nullptr;
+        cJSON* code = first ? cJSON_GetObjectItem(first, "country_code") : nullptr;
+        if (cJSON_IsString(name) && cJSON_IsString(code) && cJSON_IsString(country) &&
+            strcmp(code->valuestring, country->valuestring) == 0) {
+            place->name = name->valuestring;
+        }
+    }
+    return true;
+}
+
+bool WeatherService::FetchForecast(const Place& place, WeatherReading* reading) {
+    std::string body;
+    const std::string url = "https://api.open-meteo.com/v1/forecast?latitude=" + place.latitude +
+                            "&longitude=" + place.longitude +
+                            "&current=temperature_2m,weather_code,is_day"
+                            "&daily=temperature_2m_max,temperature_2m_min,"
+                            "precipitation_probability_max"
+                            "&forecast_days=1&timezone=auto";
+    if (!HttpGet(url, &body)) {
+        return false;
+    }
+    JsonPtr root(cJSON_Parse(body.c_str()));
+    cJSON* current = root ? cJSON_GetObjectItem(root.get(), "current") : nullptr;
+    cJSON* temp = current ? cJSON_GetObjectItem(current, "temperature_2m") : nullptr;
+    cJSON* code = current ? cJSON_GetObjectItem(current, "weather_code") : nullptr;
+    cJSON* is_day = current ? cJSON_GetObjectItem(current, "is_day") : nullptr;
+    if (!cJSON_IsNumber(temp) || !cJSON_IsNumber(code)) {
+        ESP_LOGW(TAG, "Forecast without current weather");
+        return false;
+    }
+    reading->temp_c = static_cast<int>(lround(temp->valuedouble));
+    reading->wmo_code = code->valueint;
+    reading->is_day = !cJSON_IsNumber(is_day) || is_day->valueint != 0;
+
+    cJSON* daily = cJSON_GetObjectItem(root.get(), "daily");
+    double high = 0;
+    double low = 0;
+    double rain = 0;
+    reading->has_range = daily != nullptr && FirstDaily(daily, "temperature_2m_max", &high) &&
+                         FirstDaily(daily, "temperature_2m_min", &low);
+    reading->high_c = static_cast<int>(lround(high));
+    reading->low_c = static_cast<int>(lround(low));
+    reading->rain_pct = daily != nullptr && FirstDaily(daily, "precipitation_probability_max", &rain)
+                            ? static_cast<int>(lround(rain))
+                            : -1;
+    return true;
+}

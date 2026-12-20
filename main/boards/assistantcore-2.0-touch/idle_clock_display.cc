@@ -4,6 +4,7 @@
 #include "assets/lang_config.h"
 #include "board.h"
 #include "lvgl_theme.h"
+#include "weather_service.h"
 
 #include <cstdio>
 #include <ctime>
@@ -26,6 +27,93 @@ void FormatDate(const struct tm& tm, char* buffer, size_t size) {
 }
 
 constexpr int kFlipHalfMs = 150;
+
+// The clock's own colors, apart from the platform design. By day, Tokyo Night
+// (github.com/folke/tokyonight.nvim): solid blue hour cards and violet minute
+// cards, Night on the dark theme and Day on the light one. From 22:00 to 06:00
+// a warm red on black, whatever the theme: red light disturbs sleep least.
+// Flat colors only, since RGB565 shows gradients as bands.
+struct ClockPalette {
+    uint32_t background;
+    uint32_t hour_card;
+    uint32_t minute_card;
+    uint32_t digit;
+    uint32_t colon;
+    uint32_t text;
+    uint32_t muted;
+    uint32_t cold;  // under 20 °C
+    uint32_t mild;  // under 28 °C, and a battery above 40%
+    uint32_t warm;  // under 34 °C, and a battery down to 20%
+    uint32_t hot;   // from 34 °C, and a battery below 20%
+    lv_opa_t icon_tint;  // how much of the digit color covers the weather icon
+};
+
+constexpr ClockPalette kTokyoNight = {
+    .background = 0x1A1B26,   // bg
+    .hour_card = 0x7AA2F7,    // blue
+    .minute_card = 0xBB9AF7,  // magenta
+    .digit = 0x1A1B26,
+    .colon = 0xFF9E64,        // orange
+    .text = 0xC0CAF5,         // fg
+    .muted = 0xA9B1D6,        // fg_dark
+    .cold = 0x7DCFFF,         // cyan
+    .mild = 0x9ECE6A,         // green
+    .warm = 0xFF9E64,         // orange
+    .hot = 0xF7768E,          // red
+    .icon_tint = LV_OPA_TRANSP,
+};
+
+constexpr ClockPalette kTokyoDay = {
+    .background = 0xE1E2E7,
+    .hour_card = 0x2E7DE9,
+    .minute_card = 0x9854F1,
+    .digit = 0xFFFFFF,
+    .colon = 0xB15C00,
+    .text = 0x3760BF,
+    .muted = 0x68709A,  // dark5
+    .cold = 0x007197,
+    .mild = 0x587539,
+    .warm = 0xB15C00,
+    .hot = 0xF52A65,
+    .icon_tint = LV_OPA_TRANSP,
+};
+
+constexpr ClockPalette kNight = {
+    .background = 0x000000,
+    .hour_card = 0x140A08,
+    .minute_card = 0x140A08,
+    .digit = 0xE0512F,
+    .colon = 0x9A3420,
+    .text = 0xC0492B,
+    .muted = 0x8F3A26,
+    .cold = 0xE0512F,
+    .mild = 0x8F3A26,
+    .warm = 0xE0512F,
+    .hot = 0xFF3B1F,
+    .icon_tint = LV_OPA_70,
+};
+
+bool IsNight(const struct tm& tm) { return tm.tm_hour >= 22 || tm.tm_hour < 6; }
+
+const ClockPalette& PaletteFor(Theme* theme, bool night) {
+    if (night) {
+        return kNight;
+    }
+    return theme != nullptr && theme->name() == "light" ? kTokyoDay : kTokyoNight;
+}
+
+lv_color_t TemperatureColor(const ClockPalette& palette, int celsius) {
+    if (celsius < 20) {
+        return lv_color_hex(palette.cold);
+    }
+    if (celsius < 28) {
+        return lv_color_hex(palette.mild);
+    }
+    if (celsius < 34) {
+        return lv_color_hex(palette.warm);
+    }
+    return lv_color_hex(palette.hot);
+}
 
 using ClockDigit = IdleClockDisplay::ClockDigit;
 
@@ -98,8 +186,10 @@ void IdleClockDisplay::SetupUI() {
     auto theme = static_cast<LvglTheme*>(current_theme_);
     auto icon_font = theme->icon_font()->font();
 
-    const int card_w = width_ * 18 / 100;
-    const int card_h = height_ * 36 / 100;
+    // Smaller than the clock alone needs, to leave room for the place and the
+    // weather under the date.
+    const int card_w = width_ * 16 / 100;
+    const int card_h = height_ * 30 / 100;
     const int gap = width_ * 2 / 100;
     const int dot = card_h / 9;
     // The largest built-in font is 48 px: scale the digits up to fill the card.
@@ -145,7 +235,7 @@ void IdleClockDisplay::SetupUI() {
                 colon_dot = CreateBox(colon);
                 lv_obj_set_size(colon_dot, dot, dot);
                 lv_obj_set_style_radius(colon_dot, LV_RADIUS_CIRCLE, 0);
-                lv_obj_set_style_bg_opa(colon_dot, LV_OPA_70, 0);
+                lv_obj_set_style_bg_opa(colon_dot, LV_OPA_COVER, 0);
             }
         }
         auto& digit = clock_digits_[i];
@@ -156,11 +246,6 @@ void IdleClockDisplay::SetupUI() {
         lv_obj_set_style_clip_corner(digit.card, true, 0);
         lv_obj_set_style_transform_pivot_x(digit.card, card_w / 2, 0);
         lv_obj_set_style_transform_pivot_y(digit.card, card_h / 2, 0);
-        digit.shade = CreateBox(digit.card);
-        lv_obj_set_size(digit.shade, card_w, card_h / 2);
-        lv_obj_set_style_bg_color(digit.shade, lv_color_black(), 0);
-        lv_obj_set_style_bg_opa(digit.shade, LV_OPA_20, 0);
-        lv_obj_align(digit.shade, LV_ALIGN_BOTTOM_MID, 0, 0);
         digit.label = lv_label_create(digit.card);
         lv_obj_set_style_text_font(digit.label, &lv_font_montserrat_48, 0);
         lv_obj_set_style_transform_pivot_x(digit.label, LV_PCT(50), 0);
@@ -168,13 +253,30 @@ void IdleClockDisplay::SetupUI() {
         lv_obj_set_style_transform_scale(digit.label, digit_scale, 0);
         lv_label_set_text(digit.label, "0");
         lv_obj_center(digit.label);
-        digit.fold = CreateBox(digit.card);
-        lv_obj_set_size(digit.fold, card_w, 2);
-        lv_obj_set_style_bg_opa(digit.fold, LV_OPA_COVER, 0);
-        lv_obj_center(digit.fold);
     }
 
     clock_date_label_ = lv_label_create(clock_box_);
+
+    // The weather: the place, then the icon, the temperature now and today's
+    // high and low. Both hide until WeatherService has a reading.
+    clock_place_label_ = lv_label_create(clock_box_);
+    lv_obj_set_width(clock_place_label_, LV_PCT(80));
+    lv_obj_set_style_text_align(clock_place_label_, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(clock_place_label_, LV_LABEL_LONG_DOT);
+    lv_label_set_text(clock_place_label_, "");
+    lv_obj_add_flag(clock_place_label_, LV_OBJ_FLAG_HIDDEN);
+
+    clock_weather_row_ = CreateRow(clock_box_, theme->spacing(4));
+    clock_weather_icon_ = lv_image_create(clock_weather_row_);
+    lv_obj_set_size(clock_weather_icon_, WEATHER_ICON_SIZE, WEATHER_ICON_SIZE);
+    clock_temp_label_ = lv_label_create(clock_weather_row_);
+    lv_obj_set_style_text_font(clock_temp_label_, &lv_font_montserrat_24, 0);
+    lv_label_set_text(clock_temp_label_, "");
+    clock_range_label_ = lv_label_create(clock_weather_row_);
+    lv_obj_set_style_text_font(clock_range_label_, &lv_font_montserrat_14, 0);
+    lv_label_set_text(clock_range_label_, "");
+    lv_obj_add_flag(clock_weather_row_, LV_OBJ_FLAG_HIDDEN);
+
     ApplyClockTheme(current_theme_);
 
     // The low battery warning stays on top.
@@ -191,15 +293,24 @@ void IdleClockDisplay::ApplyClockTheme(Theme* theme) {
     if (clock_box_ == nullptr) {
         return;
     }
-    auto lvgl_theme = static_cast<LvglTheme*>(theme);
-    lv_obj_set_style_bg_color(clock_box_, lvgl_theme->background_color(), 0);
-    for (auto& digit : clock_digits_) {
-        lv_obj_set_style_bg_color(digit.card, lvgl_theme->chat_background_color(), 0);
-        lv_obj_set_style_bg_color(digit.fold, lvgl_theme->background_color(), 0);
+    const ClockPalette& palette = PaletteFor(theme, clock_night_);
+    lv_obj_set_style_bg_color(clock_box_, lv_color_hex(palette.background), 0);
+    for (int i = 0; i < 4; i++) {
+        lv_obj_set_style_bg_color(clock_digits_[i].card,
+                                  lv_color_hex(i < 2 ? palette.hour_card : palette.minute_card), 0);
+        lv_obj_set_style_text_color(clock_digits_[i].label, lv_color_hex(palette.digit), 0);
     }
     for (auto colon_dot : clock_colon_dots_) {
-        lv_obj_set_style_bg_color(colon_dot, lvgl_theme->text_color(), 0);
+        lv_obj_set_style_bg_color(colon_dot, lv_color_hex(palette.colon), 0);
     }
+    lv_obj_set_style_text_color(clock_battery_label_, lv_color_hex(palette.muted), 0);
+    lv_obj_set_style_text_color(clock_network_label_, lv_color_hex(palette.muted), 0);
+    lv_obj_set_style_text_color(clock_date_label_, lv_color_hex(palette.muted), 0);
+    lv_obj_set_style_text_color(clock_place_label_, lv_color_hex(palette.text), 0);
+    lv_obj_set_style_text_color(clock_range_label_, lv_color_hex(palette.muted), 0);
+    lv_obj_set_style_image_recolor(clock_weather_icon_, lv_color_hex(palette.digit), 0);
+    lv_obj_set_style_image_recolor_opa(clock_weather_icon_, palette.icon_tint, 0);
+    clock_battery_level_ = -2;  // recolor the battery on the next refresh
 }
 
 // Every device state change sets the status, so the clock hides as listening starts.
@@ -266,14 +377,53 @@ void IdleClockDisplay::RefreshClockHeader() {
         clock_network_shown_ = network_icon_;
         lv_label_set_text(clock_network_label_, network_icon_ ? network_icon_ : "");
     }
-    if (level != clock_battery_level_) {
+    if (level != clock_battery_level_ || charging != clock_battery_charging_) {
         clock_battery_level_ = level;
+        clock_battery_charging_ = charging;
         if (level < 0) {
             lv_label_set_text(clock_battery_label_, "");
         } else {
             lv_label_set_text_fmt(clock_battery_label_, "%d%%", level);
         }
+        // Green when charging or above 40%, peach down to 20%, red below.
+        const ClockPalette& palette = PaletteFor(current_theme_, clock_night_);
+        lv_color_t color = lv_color_hex(palette.muted);
+        if (level >= 0) {
+            color = lv_color_hex(charging || level > 40 ? palette.mild
+                                 : level > 20           ? palette.warm
+                                                        : palette.hot);
+        }
+        lv_obj_set_style_text_color(clock_battery_icon_, color, 0);
     }
+}
+
+void IdleClockDisplay::RefreshWeather() {
+    WeatherReading reading;
+    const bool have = WeatherService::GetInstance().GetReading(&reading);
+
+    DisplayLockGuard lock(this);
+    if (clock_box_ == nullptr) {
+        return;
+    }
+    if (!have) {
+        lv_obj_add_flag(clock_place_label_, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(clock_weather_row_, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    lv_label_set_text(clock_place_label_, reading.place.c_str());
+    lv_image_set_src(clock_weather_icon_,
+                     &weather_icons[WeatherService::IconFor(reading.wmo_code, reading.is_day)]);
+    lv_label_set_text_fmt(clock_temp_label_, "%d\xC2\xB0" "C", reading.temp_c);
+    lv_obj_set_style_text_color(clock_temp_label_, TemperatureColor(PaletteFor(current_theme_, clock_night_), reading.temp_c), 0);
+    if (reading.has_range) {
+        lv_label_set_text_fmt(clock_range_label_, LV_SYMBOL_UP " %d\xC2\xB0  " LV_SYMBOL_DOWN " %d\xC2\xB0",
+                              reading.high_c, reading.low_c);
+        lv_obj_remove_flag(clock_range_label_, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(clock_range_label_, LV_OBJ_FLAG_HIDDEN);
+    }
+    lv_obj_remove_flag(clock_place_label_, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(clock_weather_row_, LV_OBJ_FLAG_HIDDEN);
 }
 
 // The clock shows while the device idles with an empty chat area, a set time
@@ -297,6 +447,7 @@ void IdleClockDisplay::RefreshIdleClock(bool force) {
         force = true;
         if (visible) {
             lv_obj_remove_flag(clock_box_, LV_OBJ_FLAG_HIDDEN);
+            WeatherService::GetInstance().Kick();  // fetches only if one is due
         } else {
             lv_obj_add_flag(clock_box_, LV_OBJ_FLAG_HIDDEN);
             if (clock_paused_gif_ && gif_controller_ && !gif_controller_->IsPlaying()) {
@@ -318,6 +469,11 @@ void IdleClockDisplay::RefreshIdleClock(bool force) {
     if (!force && minute == clock_minute_) {
         return;
     }
+    if (IsNight(tm_now) != clock_night_) {
+        clock_night_ = !clock_night_;
+        ApplyClockTheme(current_theme_);
+        RefreshClockHeader();  // recolors the battery
+    }
     clock_minute_ = minute;
     const int values[4] = {tm_now.tm_hour / 10, tm_now.tm_hour % 10, tm_now.tm_min / 10,
                            tm_now.tm_min % 10};
@@ -336,4 +492,6 @@ void IdleClockDisplay::RefreshIdleClock(bool force) {
     char text[48];
     FormatDate(tm_now, text, sizeof(text));
     lv_label_set_text(clock_date_label_, text);
+    // Once a minute: a reading that has grown too old hides here.
+    RefreshWeather();
 }

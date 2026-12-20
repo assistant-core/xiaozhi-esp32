@@ -35,6 +35,8 @@ public:
         int screen_off_seconds = 60;
         int standby_seconds = 300;
         std::function<void()> power_off;
+        // Runs on the main task once a wake has turned the screen back on.
+        std::function<void()> on_wake;
     };
 
     explicit IdlePowerManager(Config config);
@@ -49,6 +51,9 @@ public:
 
     // The stages run only on battery; charging wakes the device and keeps it on.
     void SetOnBattery(bool on_battery);
+
+    // Screen off or standby: nobody is looking at the screen.
+    bool IsLowPower() const { return low_power_.load(); }
 
 private:
     Config config_;
