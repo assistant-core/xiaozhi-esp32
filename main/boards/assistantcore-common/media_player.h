@@ -54,6 +54,9 @@ public:
         std::function<bool()> can_play;
         // A track started, paused, resumed or ended. From the player's tasks.
         std::function<void()> on_change;
+        // A track ended without a sound: a dead link, or not MP3 or AAC. From
+        // the decode task, once can_play is true again.
+        std::function<void(const std::string& title)> on_failed;
     };
 
     struct Status {
@@ -119,6 +122,10 @@ private:
     std::atomic<uint32_t> source_ack_{0};
     std::atomic<uint32_t> flushed_{0};
     std::atomic<uint32_t> source_done_{0};
+    // The decode task is done with this session, at the end or on an error:
+    // the source must drop the connection instead of waiting for room in the
+    // ring buffer.
+    std::atomic<uint32_t> decode_done_{0};
     std::atomic<uint32_t> codec_session_{0};
     std::atomic<Codec> codec_{Codec::kUnknown};
 
@@ -138,9 +145,18 @@ private:
     void SourceLoop();
     void DecodeLoop();
 
+    // Starts track if session is still the current one: never over a Play or
+    // Stop that came in meanwhile.
+    void Restart(const MediaTrack& track, uint32_t session);
+    void StartLocked(MediaTrack track);
+    bool SourceWanted(uint32_t session) const {
+        return session_.load() == session && decode_done_.load() != session;
+    }
+
     void Stream(const MediaTrack& track, uint32_t session);
     void FetchLyrics(const std::string& url, uint32_t session);
-    void PlaySession(const MediaTrack& track, uint32_t session);
+    // False if the track ended without a sound.
+    bool PlaySession(const MediaTrack& track, uint32_t session);
     void FlushRing();
     size_t RingFill() const;
     void SetState(MediaState state);

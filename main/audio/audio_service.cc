@@ -182,7 +182,7 @@ void AudioService::Stop() {
         ++playback_generation_;
         audio_encode_queue_.clear();
         audio_decode_queue_.clear();
-        audio_playback_queue_.clear();
+        ClearPlaybackQueueLocked();
         audio_testing_queue_.clear();
         notify_drained = MarkPlaybackDrainedLocked();
         audio_queue_cv_.notify_all();
@@ -366,6 +366,9 @@ void AudioService::AudioOutputTask() {
         }
 #endif
         output_in_flight_ = false;
+        if (task.background) {
+            --background_playback_tasks_;
+        }
         notify_drained = MarkPlaybackDrainedLocked();
         audio_queue_cv_.notify_all();
         lock.unlock();
@@ -796,7 +799,9 @@ void AudioService::PlaySound(const std::string_view& ogg) {
 bool AudioService::PushPcmToPlaybackQueue(std::vector<int16_t>&& pcm, int timeout_ms) {
     std::unique_lock<std::mutex> lock(audio_queue_mutex_);
     bool room = audio_queue_cv_.wait_for(lock, std::chrono::milliseconds(timeout_ms), [this]() {
-        return audio_playback_queue_.size() < MAX_PLAYBACK_TASKS_IN_QUEUE || service_stopped_.load();
+        return service_stopped_.load() ||
+               (audio_playback_queue_.size() < MAX_PLAYBACK_TASKS_IN_QUEUE &&
+                audio_decode_queue_.empty() && !decode_in_flight_);
     });
     if (!room || service_stopped_.load()) {
         return false;
@@ -804,6 +809,9 @@ bool AudioService::PushPcmToPlaybackQueue(std::vector<int16_t>&& pcm, int timeou
     AudioTask task;
     task.type = kAudioTaskTypeDecodeToPlaybackQueue;
     task.pcm = std::move(pcm);
+    task.background = true;
+    playback_drained_notified_ = false;
+    ++background_playback_tasks_;
     audio_playback_queue_.push_back(std::move(task));
     audio_queue_cv_.notify_all();
     return true;
@@ -811,7 +819,9 @@ bool AudioService::PushPcmToPlaybackQueue(std::vector<int16_t>&& pcm, int timeou
 
 bool AudioService::IsIdle() {
     std::lock_guard<std::mutex> lock(audio_queue_mutex_);
-    return audio_encode_queue_.empty() && IsPlaybackDrainedLocked() && audio_testing_queue_.empty();
+    const size_t playing = audio_playback_queue_.size() + (output_in_flight_ ? 1 : 0);
+    return audio_encode_queue_.empty() && audio_decode_queue_.empty() && !decode_in_flight_ &&
+           playing == background_playback_tasks_ && audio_testing_queue_.empty();
 }
 
 bool AudioService::IsPlaybackIdle() {
@@ -831,13 +841,23 @@ void AudioService::ResetDecoder() {
         decoder_lock.unlock();
         timestamp_queue_.clear();
         audio_decode_queue_.clear();
-        audio_playback_queue_.clear();
+        ClearPlaybackQueueLocked();
         audio_testing_queue_.clear();
         notify_drained = MarkPlaybackDrainedLocked();
         audio_queue_cv_.notify_all();
     }
     if (notify_drained && callbacks_.on_playback_drained) {
         callbacks_.on_playback_drained();
+    }
+}
+
+void AudioService::ClearPlaybackQueueLocked() {
+    // The task being output, if any, stays counted until it has been written.
+    while (!audio_playback_queue_.empty()) {
+        if (audio_playback_queue_.front().background) {
+            --background_playback_tasks_;
+        }
+        audio_playback_queue_.pop_front();
     }
 }
 

@@ -93,7 +93,7 @@ private:
     bool LocateCity(const std::string& city, Place* place, bool* not_found);
     bool LocateByIp(Place* place);
     bool FetchForecast(const Place& place, WeatherReading* reading);
-    void Fail(bool wait_full_interval);
+    void Fail(uint32_t generation, bool wait_full_interval);
 };
 
 #endif  // WEATHER_SERVICE_H

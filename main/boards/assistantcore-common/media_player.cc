@@ -36,6 +36,7 @@ constexpr int kMaxStreamFailures = 5;
 constexpr int kRetryDelayMs = 1500;
 constexpr size_t kMaxSkipBytes = 4 * 1024 * 1024;  // to resume a file without Range
 constexpr size_t kMaxLyricsBytes = 64 * 1024;
+constexpr int kLyricsTimeoutMs = 3000;  // for each step and for the text: the music waits
 constexpr int64_t kLiveRejoinUs = 2 * 1000 * 1000;
 constexpr uint32_t kSpeakerLagMs = 120;  // playback queue and I2S DMA
 constexpr int kFftPoints = 512;
@@ -62,6 +63,9 @@ std::string ResolveLocation(const std::string& base, const std::string& location
     auto scheme_end = base.find("://");
     if (scheme_end == std::string::npos) {
         return location;
+    }
+    if (StartsWith(location, "//")) {
+        return base.substr(0, scheme_end + 1) + location;  // same scheme, another host
     }
     auto host_end = base.find('/', scheme_end + 3);
     std::string origin = host_end == std::string::npos ? base : base.substr(0, host_end);
@@ -166,16 +170,32 @@ bool MediaPlayer::Play(MediaTrack track) {
     ESP_LOGI(TAG, "Play %s: %s", track.title.c_str(), track.url.c_str());
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        track_ = std::move(track);
-        title_ = track_.title;
-        lyrics_.clear();
-        live_.store(track_.live);
-        position_ms_.store(0);
-        session_.fetch_add(1);
+        StartLocked(std::move(track));
     }
     xTaskNotifyGive(source_task_);
     xTaskNotifyGive(decode_task_);
     return true;
+}
+
+void MediaPlayer::Restart(const MediaTrack& track, uint32_t session) {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (session_.load() != session) {
+            return;
+        }
+        StartLocked(track);
+    }
+    xTaskNotifyGive(source_task_);
+    xTaskNotifyGive(decode_task_);
+}
+
+void MediaPlayer::StartLocked(MediaTrack track) {
+    track_ = std::move(track);
+    title_ = track_.title;
+    lyrics_.clear();
+    live_.store(track_.live);
+    position_ms_.store(0);
+    session_.fetch_add(1);
 }
 
 void MediaPlayer::Stop() {
@@ -384,24 +404,25 @@ void MediaPlayer::Stream(const MediaTrack& track, uint32_t session) {
     int failures = 0;
     std::string url = track.url;
 
-    while (session_.load() == session) {
+    while (SourceWanted(session)) {
         auto http = network->CreateHttp(0);
         http->SetTimeout(kHttpTimeoutMs);
-        http->SetHeader("User-Agent", "AssistantCore/1.0");
-        http->SetHeader("Accept", "*/*");
-        http->SetHeader("Accept-Encoding", "identity");
         // Rejoining a file where it broke off. Never on live radio, some
         // servers answer a Range with an error.
         bool ranged = !track.live && received > 0;
-        if (ranged) {
-            char range[40];
-            snprintf(range, sizeof(range), "bytes=%u-", static_cast<unsigned>(received));
-            http->SetHeader("Range", range);
-        }
 
         int status = 0;
         bool opened = false;
         for (int redirects = 0; redirects <= kMaxRedirects; redirects++) {
+            // Open() drops the headers once sent, so every hop sets them again.
+            http->SetHeader("User-Agent", "AssistantCore/1.0");
+            http->SetHeader("Accept", "*/*");
+            http->SetHeader("Accept-Encoding", "identity");
+            if (ranged) {
+                char range[40];
+                snprintf(range, sizeof(range), "bytes=%u-", static_cast<unsigned>(received));
+                http->SetHeader("Range", range);
+            }
             auto result = http->Open("GET", url);
             if (!result) {
                 ESP_LOGW(TAG, "Open failed: %s", result.error().ToString().c_str());
@@ -457,7 +478,7 @@ void MediaPlayer::Stream(const MediaTrack& track, uint32_t session) {
                 return;
             }
 
-            while (session_.load() == session) {
+            while (SourceWanted(session)) {
                 auto n = http->Read(buffer.get(), kHttpChunk);
                 if (!n || *n < 0) {
                     ESP_LOGW(TAG, "Read failed after %u bytes", static_cast<unsigned>(received));
@@ -503,7 +524,7 @@ void MediaPlayer::Stream(const MediaTrack& track, uint32_t session) {
                 }
                 // Blocks while the ring buffer is full: the decode task is
                 // paused or the stream runs ahead of the speaker.
-                while (session_.load() == session &&
+                while (SourceWanted(session) &&
                        xRingbufferSend(ring_, data, size, pdMS_TO_TICKS(200)) != pdTRUE) {
                 }
                 received += size;
@@ -519,7 +540,7 @@ void MediaPlayer::Stream(const MediaTrack& track, uint32_t session) {
             ESP_LOGI(TAG, "Stream ended after %u bytes", static_cast<unsigned>(received));
         }
         // A radio stream has no end: a server that closes it gets called again.
-        if ((ended && !track.live) || session_.load() != session) {
+        if ((ended && !track.live) || !SourceWanted(session)) {
             return;
         }
         if (total > 0 && received >= total) {
@@ -528,12 +549,15 @@ void MediaPlayer::Stream(const MediaTrack& track, uint32_t session) {
         if (codec_session_.load() == session && codec_.load() == Codec::kUnsupported) {
             return;
         }
-        if (++failures > kMaxStreamFailures) {
+        // The server refused the link for good: asking again changes nothing.
+        const bool refused =
+            received == 0 && status >= 400 && status < 500 && status != 408 && status != 429;
+        if (refused || ++failures > kMaxStreamFailures) {
             ESP_LOGE(TAG, "Giving up on %s", track.url.c_str());
             return;
         }
         url = track.url;
-        for (int waited = 0; waited < kRetryDelayMs && session_.load() == session; waited += 50) {
+        for (int waited = 0; waited < kRetryDelayMs && SourceWanted(session); waited += 50) {
             vTaskDelay(pdMS_TO_TICKS(50));
         }
     }
@@ -541,7 +565,7 @@ void MediaPlayer::Stream(const MediaTrack& track, uint32_t session) {
 
 void MediaPlayer::FetchLyrics(const std::string& url, uint32_t session) {
     auto http = Board::GetInstance().GetNetwork()->CreateHttp(0);
-    http->SetTimeout(kHttpTimeoutMs);
+    http->SetTimeout(kLyricsTimeoutMs);
     http->SetHeader("Accept-Encoding", "identity");
     auto opened = http->Open("GET", url);
     auto code = opened ? http->GetStatusCode() : NetworkResult<int>(0);
@@ -550,11 +574,24 @@ void MediaPlayer::FetchLyrics(const std::string& url, uint32_t session) {
         http->Close();
         return;
     }
-    std::string text = http->ReadAll();
-    http->Close();
-    if (text.size() > kMaxLyricsBytes) {
-        return;
+    // Not ReadAll(): a link to a stream instead of a text would never end.
+    std::string text;
+    std::string chunk(1024, '\0');
+    const int64_t deadline = esp_timer_get_time() + int64_t(kLyricsTimeoutMs) * 1000;
+    while (true) {
+        auto n = http->Read(chunk.data(), chunk.size());
+        if (!n || *n < 0 || text.size() + *n > kMaxLyricsBytes || esp_timer_get_time() > deadline ||
+            session_.load() != session) {
+            ESP_LOGW(TAG, "Lyrics dropped after %u bytes", static_cast<unsigned>(text.size()));
+            http->Close();
+            return;
+        }
+        if (*n == 0) {
+            break;
+        }
+        text.append(chunk.data(), *n);
     }
+    http->Close();
 
     std::vector<LyricLine> lines;
     int offset_ms = 0;
@@ -639,20 +676,34 @@ void MediaPlayer::DecodeLoop() {
             SetState(MediaState::kStopped);
             continue;
         }
+        // Again: the last frame of the old track may have set it after Play().
+        position_ms_.store(0);
         SetState(MediaState::kBuffering);
-        PlaySession(track, session);
-        if (session_.load() == session) {
-            ESP_LOGI(TAG, "Finished %s", track.title.c_str());
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
+        const bool silent = !PlaySession(track, session);
+        decode_done_.store(session);
+        bool finished = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            finished = session_.load() == session;
+            if (finished) {
                 track_ = MediaTrack();
             }
+        }
+        if (finished) {
+            ESP_LOGI(TAG, "%s %s", silent ? "Could not play" : "Finished", track.title.c_str());
             SetState(MediaState::kStopped);
+            // In a conversation the next status would replace the message. One
+            // that asked for the track still ends after its reply, in WaitFor().
+            if (silent && config_.on_failed &&
+                WaitFor(
+                    session, [this]() { return !config_.can_play || config_.can_play(); }, -1)) {
+                config_.on_failed(track.title);
+            }
         }
     }
 }
 
-void MediaPlayer::PlaySession(const MediaTrack& track, uint32_t session) {
+bool MediaPlayer::PlaySession(const MediaTrack& track, uint32_t session) {
     auto& app = Application::GetInstance();
     auto& audio = app.GetAudioService();
     auto codec_out = Board::GetInstance().GetAudioCodec();
@@ -665,13 +716,13 @@ void MediaPlayer::PlaySession(const MediaTrack& track, uint32_t session) {
                source_done_.load() == session;
     }, -1);
     if (session_.load() != session) {
-        return;
+        return false;
     }
     Codec codec = codec_session_.load() == session ? codec_.load() : Codec::kUnknown;
     ESP_LOGI(TAG, "Decoding %s, %u bytes buffered", CodecName(codec),
              static_cast<unsigned>(RingFill()));
     if (codec != Codec::kMp3 && codec != Codec::kAac) {
-        return;
+        return false;
     }
 
     esp_aac_dec_cfg_t aac_cfg = ESP_AAC_DEC_CONFIG_DEFAULT();
@@ -687,7 +738,7 @@ void MediaPlayer::PlaySession(const MediaTrack& track, uint32_t session) {
     esp_audio_simple_dec_handle_t decoder = nullptr;
     if (esp_audio_simple_dec_open(&dec_cfg, &decoder) != ESP_AUDIO_ERR_OK || decoder == nullptr) {
         ESP_LOGE(TAG, "Cannot open the decoder");
-        return;
+        return false;
     }
 
     auto input = static_cast<uint8_t*>(heap_caps_malloc(kInputBytes, MALLOC_CAP_SPIRAM));
@@ -713,7 +764,19 @@ void MediaPlayer::PlaySession(const MediaTrack& track, uint32_t session) {
     int errors = 0;
     int64_t paused_us = 0;
     bool starved = false;
+    // Time played, to the sample: whole milliseconds per frame would lose up
+    // to a second a minute, and the lyrics with it.
+    uint64_t rate_samples = 0;  // at in_rate
+    uint32_t rate_base_ms = 0;  // played before the stream changed to in_rate
     uint32_t position_ms = 0;
+    bool played = false;
+    auto run_dry = [&]() {
+        if (!starved && state_.load() == MediaState::kPlaying) {
+            ESP_LOGW(TAG, "Buffer ran dry at %u ms", static_cast<unsigned>(position_ms));
+            starved = true;
+            SetState(MediaState::kBuffering);
+        }
+    };
 
     while (session_.load() == session && input != nullptr) {
         // Paused while the device is busy.
@@ -730,8 +793,7 @@ void MediaPlayer::PlaySession(const MediaTrack& track, uint32_t session) {
             if (track.live && esp_timer_get_time() - paused_us > kLiveRejoinUs) {
                 // Rejoin the broadcast instead of playing the old buffer.
                 ESP_LOGI(TAG, "Rejoining %s live", track.title.c_str());
-                MediaTrack again = track;
-                Play(std::move(again));
+                Restart(track, session);
                 break;
             }
             SetState(starved ? MediaState::kBuffering : MediaState::kPlaying);
@@ -778,11 +840,7 @@ void MediaPlayer::PlaySession(const MediaTrack& track, uint32_t session) {
             if (source_done && RingFill() == 0) {
                 break;  // the end of the file
             }
-            if (!starved && state_.load() == MediaState::kPlaying) {
-                ESP_LOGW(TAG, "Buffer ran dry at %u ms", static_cast<unsigned>(position_ms));
-                starved = true;
-                SetState(MediaState::kBuffering);
-            }
+            run_dry();
             continue;
         }
         if (starved) {
@@ -817,6 +875,9 @@ void MediaPlayer::PlaySession(const MediaTrack& track, uint32_t session) {
                 input_len = 0;  // a full buffer that never makes a frame
             }
             if (raw.consumed == 0) {
+                if (!source_done && RingFill() == 0) {
+                    run_dry();  // in the middle of a frame
+                }
                 ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(20));
             }
             continue;
@@ -845,6 +906,8 @@ void MediaPlayer::PlaySession(const MediaTrack& track, uint32_t session) {
         }
         if (static_cast<int>(info.sample_rate) != in_rate) {
             in_rate = info.sample_rate;
+            rate_base_ms = position_ms;
+            rate_samples = 0;
             ESP_LOGI(TAG, "%s: %d Hz, %d ch", CodecName(codec), in_rate, channels);
             if (resampler != nullptr) {
                 esp_ae_rate_cvt_close(resampler);
@@ -877,7 +940,8 @@ void MediaPlayer::PlaySession(const MediaTrack& track, uint32_t session) {
             }
             mono[i] = static_cast<int16_t>(sum / channels);
         }
-        position_ms += frames * 1000 / in_rate;
+        rate_samples += frames;
+        position_ms = rate_base_ms + static_cast<uint32_t>(rate_samples * 1000 / in_rate);
 
         // Spectrum from the last kFftPoints samples, while the screen shows it.
         if (spectrum_enabled_.load() && fft != nullptr && fft_data != nullptr) {
@@ -940,6 +1004,7 @@ void MediaPlayer::PlaySession(const MediaTrack& track, uint32_t session) {
         // the speaker.
         while (session_.load() == session && (!config_.can_play || config_.can_play())) {
             if (audio.PushPcmToPlaybackQueue(std::move(pcm_out), 200)) {
+                played = true;
                 break;
             }
         }
@@ -958,4 +1023,5 @@ void MediaPlayer::PlaySession(const MediaTrack& track, uint32_t session) {
     heap_caps_free(fft_data);
     heap_caps_free(input);
     esp_audio_simple_dec_close(decoder);
+    return played;
 }

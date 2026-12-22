@@ -25,6 +25,7 @@ private:
     adc_battery_estimation_handle_t adc_battery_estimation_handle_ = nullptr;
     esp_timer_handle_t timer_handle_ = nullptr;
     bool is_charging_ = false;
+    uint8_t last_level_ = 100;  // the last good reading
     std::function<void(bool)> on_charging_status_changed_;
 
     void CheckBatteryStatus();

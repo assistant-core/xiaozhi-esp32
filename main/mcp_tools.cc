@@ -375,6 +375,8 @@ void McpServer::AddUserOnlyTools() {
                 bool success = app.UpgradeFirmware(url);
                 if (!success) {
                     ESP_LOGE(TAG, "Firmware upgrade failed");
+                    // Out of the upgrading state, or the device answers nothing until a reboot.
+                    app.SetDeviceState(kDeviceStateIdle);
                 }
             });
 

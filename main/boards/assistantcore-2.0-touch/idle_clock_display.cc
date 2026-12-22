@@ -451,7 +451,6 @@ void IdleClockDisplay::RefreshWeather() {
 // The clock shows while the device idles with an empty chat area, a set time
 // and no notification on the status bar.
 void IdleClockDisplay::RefreshIdleClock(bool force) {
-    const bool idle = Application::GetInstance().GetDeviceState() == kDeviceStateIdle;
     time_t now = time(nullptr);
     struct tm tm_now;
     localtime_r(&now, &tm_now);
@@ -460,6 +459,9 @@ void IdleClockDisplay::RefreshIdleClock(bool force) {
     if (clock_box_ == nullptr) {
         return;
     }
+    // Read under the lock: the player's tasks refresh the clock too, and a
+    // state read before a wait could put the clock over a conversation.
+    const bool idle = Application::GetInstance().GetDeviceState() == kDeviceStateIdle;
     const bool visible = idle && tm_now.tm_year >= kFirstValidYear - 1900 &&
                          ChatAreaEmpty() &&
                          lv_obj_has_flag(notification_label_, LV_OBJ_FLAG_HIDDEN);

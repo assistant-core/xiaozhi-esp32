@@ -22,6 +22,8 @@ public:
     void OnShutdownRequest(std::function<void()> callback);
     // Reset the idle countdown and shutdown request, and exit sleep mode if active.
     void WakeUp();
+    // The shutdown deadline in effect, -1 when that step is off.
+    int SecondsToShutdown() const { return seconds_to_shutdown_; }
 
 private:
     void PowerSaveCheck();

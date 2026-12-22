@@ -23,6 +23,8 @@
 #include <esp_timer.h>
 
 #include <memory>
+#include <string>
+#include <string_view>
 
 #define TAG "AssistantCoreBoard"
 
@@ -136,6 +138,9 @@ public:
 
 class AssistantCoreBoard : public WifiBoard {
 private:
+    static constexpr const char* kCannotPlay =
+        std::string_view(Lang::CODE).starts_with("vi") ? "Không phát được: " : "Cannot play: ";
+
     i2c_master_bus_handle_t i2c_bus_;
     Cst816x *cst816d_ = nullptr;
     Button boot_button_;
@@ -168,7 +173,21 @@ private:
         MediaPlayer::GetInstance().Initialize({
             .can_play =
                 []() { return Application::GetInstance().GetDeviceState() == kDeviceStateIdle; },
-            .on_change = [this]() { display_->RefreshMedia(); },
+            .on_change =
+                [this]() {
+                    if (!MediaPlayer::GetInstance().IsActive()) {
+                        power_->KeepAwakeEnded();
+                    }
+                    display_->RefreshMedia();
+                },
+            .on_failed =
+                [this](const std::string& title) {
+                    // On the main task, after the idle status that would hide the message.
+                    Application::GetInstance().Schedule([this, message = kCannotPlay + title]() {
+                        power_->WakeUp();  // a dead server can outlast the screen
+                        display_->ShowNotification(message.c_str(), 5000);
+                    });
+                },
         });
         RegisterMediaTools();
     }
@@ -275,7 +294,8 @@ private:
         if (err == ESP_OK) {
             ESP_LOGI(TAG, "Touch controller found at I2C address 0x15");
             cst816d_ = new Cst816x(i2c_bus_, 0x15);
-            xTaskCreate(touchpad_daemon, "tp", 2048, NULL, 5, NULL);
+            // Waking the screen and toggling the chat log and schedule from here.
+            xTaskCreate(touchpad_daemon, "tp", 3072, NULL, 5, NULL);
         } else {
             ESP_LOGW(TAG, "Touch controller not found at I2C address 0x15");
         }

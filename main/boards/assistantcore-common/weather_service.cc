@@ -75,6 +75,18 @@ bool HttpGet(const std::string& url, std::string* body) {
     return true;
 }
 
+// At most max_bytes of text, without cutting a UTF-8 character in half.
+std::string TruncateUtf8(const std::string& text, size_t max_bytes) {
+    if (text.size() <= max_bytes) {
+        return text;
+    }
+    size_t end = max_bytes;
+    while (end > 0 && (static_cast<unsigned char>(text[end]) & 0xC0) == 0x80) {
+        end--;
+    }
+    return text.substr(0, end);
+}
+
 std::string FormatCoordinate(double value) {
     char text[16];
     snprintf(text, sizeof(text), "%.4f", value);
@@ -129,7 +141,7 @@ std::string WeatherService::GetCity() {
 }
 
 void WeatherService::SetCity(const std::string& city) {
-    std::string trimmed = city.substr(0, kCityMax);
+    std::string trimmed = TruncateUtf8(city, kCityMax);
     {
         Settings settings("weather", true);
         if (trimmed.empty()) {
@@ -230,7 +242,7 @@ void WeatherService::Cycle() {
             keep_place = true;
         } else if (!GetCity().empty()) {
             // An unknown city stays unknown until the owner changes it.
-            Fail(not_found);
+            Fail(generation, not_found);
             return;
         } else {
             ESP_LOGW(TAG, "No place by internet address: Hà Nội for now");
@@ -251,7 +263,7 @@ void WeatherService::Cycle() {
 
     WeatherReading reading;
     if (!FetchForecast(place, &reading)) {
-        Fail(false);
+        Fail(generation, false);
         return;
     }
     reading.place = place.name;
@@ -277,8 +289,11 @@ void WeatherService::Cycle() {
     }
 }
 
-void WeatherService::Fail(bool wait_full_interval) {
+void WeatherService::Fail(uint32_t generation, bool wait_full_interval) {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (generation != generation_) {
+        return;  // the city changed meanwhile: look the new one up now
+    }
     fails_++;
     int64_t delay = kIntervalUs;
     if (!wait_full_interval && fails_ <= 8) {

@@ -38,7 +38,8 @@ public:
         // Runs on the main task once a wake has turned the screen back on.
         std::function<void()> on_wake;
         // While true, standby waits: something (music) needs the full CPU and
-        // the codec. The screen still turns off.
+        // the codec. The screen still turns off. Call KeepAwakeEnded() when it
+        // turns false.
         std::function<bool()> keep_awake;
     };
 
@@ -51,6 +52,10 @@ public:
     // Call on every key press, touch or conversation start. Returns true when
     // the screen was off: the input only woke the device and should not act.
     bool WakeUp();
+
+    // Standby counts from here, so the wake word outlives the music. The
+    // screen stays as it is. Any task.
+    void KeepAwakeEnded() { quiet_since_us_.store(esp_timer_get_time()); }
 
     // The stages run only on battery; charging wakes the device and keeps it on.
     void SetOnBattery(bool on_battery);
@@ -69,6 +74,8 @@ private:
     // Bumped on every wake; a queued stage from an older idle cycle is dropped.
     std::atomic<uint32_t> generation_{0};
 
+    std::atomic<int64_t> quiet_since_us_{0};  // set by KeepAwakeEnded
+
     // Main task only.
     bool standby_ = false;
     bool wake_word_was_running_ = false;
@@ -80,7 +87,7 @@ private:
     void EnterStandby(uint32_t generation);
     void TryPowerOff(uint32_t generation);
     void ExitLowPower();
-    void ArmRetry(int seconds);
+    void ArmRetry(int seconds, uint32_t generation);
     static void SetCpuStandby(bool standby);
 };
 

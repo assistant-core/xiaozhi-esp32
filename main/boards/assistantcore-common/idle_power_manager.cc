@@ -118,8 +118,23 @@ void IdlePowerManager::EnterStandby(uint32_t generation) {
         return;
     }
     auto& app = Application::GetInstance();
-    if (!app.CanEnterSleepMode() || (config_.keep_awake && config_.keep_awake())) {
-        ArmRetry(kStandbyRetrySeconds);
+    if (config_.keep_awake && config_.keep_awake()) {
+        KeepAwakeEnded();  // not before now
+        ArmRetry(kStandbyRetrySeconds, generation);
+        return;
+    }
+    if (!app.CanEnterSleepMode()) {
+        ArmRetry(kStandbyRetrySeconds, generation);
+        return;
+    }
+    const int standby_seconds = timer_.SecondsToShutdown();
+    if (standby_seconds < 0) {
+        return;  // turned off in the portal while this was waiting
+    }
+    const int64_t quiet_since = quiet_since_us_.load();
+    const int64_t quiet_seconds = (esp_timer_get_time() - quiet_since) / 1000000;
+    if (quiet_since != 0 && quiet_seconds < standby_seconds) {
+        ArmRetry(standby_seconds - static_cast<int>(quiet_seconds), generation);
         return;
     }
     low_power_.store(true);
@@ -153,7 +168,7 @@ void IdlePowerManager::TryPowerOff(uint32_t generation) {
     // Still running: USB powers the board.
     if (generation == generation_.load()) {
         ESP_LOGI(TAG, "Still powered (USB), staying in standby");
-        ArmRetry(kPowerOffRetrySeconds);
+        ArmRetry(kPowerOffRetrySeconds, generation);
     }
 }
 
@@ -178,11 +193,14 @@ void IdlePowerManager::ExitLowPower() {
     }
 }
 
-void IdlePowerManager::ArmRetry(int seconds) {
+void IdlePowerManager::ArmRetry(int seconds, uint32_t generation) {
     esp_timer_stop(retry_timer_);
     esp_err_t err = esp_timer_start_once(retry_timer_, static_cast<uint64_t>(seconds) * 1000000);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "Retry timer start failed: %s", esp_err_to_name(err));
+    }
+    if (generation != generation_.load()) {
+        esp_timer_stop(retry_timer_);  // WakeUp() stopped it just before it was armed
     }
 }
 

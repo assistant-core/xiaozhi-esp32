@@ -99,10 +99,12 @@ uint8_t AdcBatteryMonitor::GetBatteryLevel() {
     
     float capacity = 0;
     esp_err_t err = adc_battery_estimation_get_capacity(adc_battery_estimation_handle_, &capacity);
-    if (err != ESP_OK) {
-        return 100; // 出错时返回默认值
+    if (err == ESP_OK) {
+        last_level_ = (uint8_t)capacity;
     }
-    return (uint8_t)capacity;
+    // A read on ADC2 fails whenever Wi-Fi holds the converter: keep the last
+    // level instead of jumping to 100%.
+    return last_level_;
 }
 
 void AdcBatteryMonitor::OnChargingStatusChanged(std::function<void(bool)> callback) {

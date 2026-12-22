@@ -331,7 +331,9 @@ void Ota::MarkCurrentVersionValid() {
     }
 }
 
-bool Ota::Upgrade(const std::string& firmware_url, std::function<void(int progress, size_t speed)> callback) {
+bool Ota::Upgrade(const std::string& firmware_url,
+                  std::function<void(int progress, size_t speed)> callback,
+                  const std::string& expected_version) {
     ESP_LOGI(TAG, "Upgrading firmware from %s", firmware_url.c_str());
     esp_ota_handle_t update_handle = 0;
     auto update_partition = esp_ota_get_next_update_partition(NULL);
@@ -342,7 +344,6 @@ bool Ota::Upgrade(const std::string& firmware_url, std::function<void(int progre
 
     ESP_LOGI(TAG, "Writing to partition %s at offset 0x%lx", update_partition->label, update_partition->address);
     bool image_header_checked = false;
-    std::string image_header;
 
     auto network = Board::GetInstance().GetNetwork();
     auto http = network->CreateHttp(0);
@@ -401,10 +402,29 @@ bool Ota::Upgrade(const std::string& firmware_url, std::function<void(int progre
         }
 
         if (!image_header_checked) {
-            image_header.append(buffer, buffer_offset);
-            if (image_header.size() >= sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t) + sizeof(esp_app_desc_t)) {
+            // The buffer is not flushed before it holds a page, so the header is still in it.
+            constexpr size_t kAppDescOffset =
+                sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t);
+            if (buffer_offset >= kAppDescOffset + sizeof(esp_app_desc_t)) {
                 esp_app_desc_t new_app_info;
-                memcpy(&new_app_info, image_header.data() + sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t), sizeof(esp_app_desc_t));
+                memcpy(&new_app_info, buffer + kAppDescOffset, sizeof(esp_app_desc_t));
+                const std::string image_version(
+                    new_app_info.version,
+                    strnlen(new_app_info.version, sizeof(new_app_info.version)));
+                if (new_app_info.magic_word != ESP_APP_DESC_MAGIC_WORD) {
+                    ESP_LOGE(TAG, "Not an application image");
+                    heap_caps_free(buffer);
+                    return false;
+                }
+                // Installed, would it be offered expected_version again?
+                if (!expected_version.empty() && image_version != expected_version &&
+                    (!ParseVersion(image_version) ||
+                     IsNewVersionAvailable(image_version, expected_version))) {
+                    ESP_LOGE(TAG, "The image is version %s, not %s", image_version.c_str(),
+                             expected_version.c_str());
+                    heap_caps_free(buffer);
+                    return false;
+                }
 
                 if (esp_ota_begin(update_partition, OTA_WITH_SEQUENTIAL_WRITES, &update_handle)) {
                     esp_ota_abort(update_handle);
@@ -414,7 +434,6 @@ bool Ota::Upgrade(const std::string& firmware_url, std::function<void(int progre
                 }
 
                 image_header_checked = true;
-                std::string().swap(image_header);
             }
         }
 
@@ -460,7 +479,7 @@ bool Ota::Upgrade(const std::string& firmware_url, std::function<void(int progre
 }
 
 bool Ota::StartUpgrade(std::function<void(int progress, size_t speed)> callback) {
-    return Upgrade(firmware_url_, callback);
+    return Upgrade(firmware_url_, callback, firmware_version_);
 }
 
 

@@ -101,6 +101,7 @@ struct AudioTask {
     uint32_t timestamp = 0;
     uint32_t playback_id = 0;
     uint32_t media_position_ms = 0;
+    bool background = false;  // from PushPcmToPlaybackQueue
 };
 
 struct DebugStatistics {
@@ -125,7 +126,10 @@ public:
     std::vector<std::string> GetWakeWords() const;
     std::string GetWakeWordModelName() const;
     bool IsVoiceDetected() const { return voice_detected_; }
+    // Nothing recorded, encoded or spoken is pending. Background PCM does not
+    // count: music must not keep the idle power stages from starting.
     bool IsIdle();
+    // The speaker has nothing left to play, background PCM included.
     bool IsPlaybackIdle();
     bool IsWakeWordRunning() const {
         return xEventGroupGetBits(event_group_) & AS_EVENT_WAKE_WORD_RUNNING;
@@ -144,10 +148,11 @@ public:
     void SetCallbacks(AudioServiceCallbacks& callbacks);
 
     bool PushPacketToDecodeQueue(std::unique_ptr<AudioStreamPacket> packet, bool wait = false);
-    // For a player that decodes on its own: queues PCM that is already at the
+    // Background PCM, for a player that decodes on its own: already at the
     // codec's output sample rate and channel count. Waits up to timeout_ms
-    // while the playback queue is full; false if it stayed full or the
-    // service stopped.
+    // while the playback queue is full or a prompt or reply is being decoded,
+    // which goes first. False if that lasted or the service stopped; pcm is
+    // then untouched.
     bool PushPcmToPlaybackQueue(std::vector<int16_t>&& pcm, int timeout_ms);
     std::unique_ptr<AudioStreamPacket> PopPacketFromSendQueue();
     void PlaySound(const std::string_view& sound);
@@ -199,6 +204,8 @@ private:
     FixedQueue<AudioTask, MAX_PLAYBACK_TASKS_IN_QUEUE> audio_playback_queue_;
     bool decode_in_flight_ = false;
     bool output_in_flight_ = false;
+    // Background PCM tasks in the playback queue and being output.
+    size_t background_playback_tasks_ = 0;
     bool playback_drained_notified_ = true;
     uint32_t playback_generation_ = 0;
     // For server AEC
@@ -225,6 +232,7 @@ private:
     bool InitializeAudioEngine();
     void SetDecodeSampleRate(int sample_rate, int frame_duration);
     void CheckAndUpdateAudioPowerState();
+    void ClearPlaybackQueueLocked();
     bool IsPlaybackDrainedLocked() const;
     bool MarkPlaybackDrainedLocked();
 };
