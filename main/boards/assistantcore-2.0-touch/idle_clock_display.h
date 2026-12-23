@@ -37,6 +37,10 @@ public:
     // MediaPlayer started, paused, resumed or stopped. Any task.
     void RefreshMedia();
 
+    // Keeps the clock and the player off the screen until then (esp_timer
+    // time): the device is idle, but a reply is on its way. Any task.
+    void HoldClock(int64_t until_us) { clock_held_until_us_.store(until_us); }
+
     // One card of the flip clock. Public so the animation callbacks can use it.
     struct ClockDigit {
         lv_obj_t* card = nullptr;
@@ -50,6 +54,8 @@ private:
     lv_obj_t* clock_battery_icon_ = nullptr;
     lv_obj_t* clock_battery_label_ = nullptr;
     lv_obj_t* clock_network_label_ = nullptr;
+    lv_obj_t* clock_alarm_label_ = nullptr;  // the next timer or alarm
+    std::string clock_alarm_shown_;
     lv_obj_t* clock_date_label_ = nullptr;
     lv_obj_t* clock_place_label_ = nullptr;
     lv_obj_t* clock_weather_row_ = nullptr;
@@ -64,6 +70,7 @@ private:
     bool clock_battery_charging_ = false;
     bool clock_night_ = false;  // 22:00 to 06:00: the warm night colors
     std::atomic<bool> clock_visible_{false};
+    std::atomic<int64_t> clock_held_until_us_{0};
     bool clock_paused_gif_ = false;
     int clock_minute_ = -1;
 

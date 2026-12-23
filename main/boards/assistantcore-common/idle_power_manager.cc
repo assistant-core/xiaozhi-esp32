@@ -163,6 +163,10 @@ void IdlePowerManager::TryPowerOff(uint32_t generation) {
     if (!config_.power_off) {
         return;
     }
+    if (config_.hold_power && config_.hold_power()) {
+        ArmRetry(kPowerOffRetrySeconds, generation);
+        return;
+    }
     ESP_LOGI(TAG, "Idle: power off");
     config_.power_off();
     // Still running: USB powers the board.

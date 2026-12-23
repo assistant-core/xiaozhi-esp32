@@ -1,11 +1,14 @@
 #include "adc_battery_monitor.h"
+#include "alarm_service.h"
 #include "application.h"
 #include "assets/lang_config.h"
 #include "assistantcore_lcd_display.h"
 #include "button.h"
 #include "codecs/box_audio_codec.h"
 #include "config.h"
+#include "external_power.h"
 #include "idle_power_manager.h"
+#include "mcp_server.h"
 #include "settings.h"
 #include "wifi_board.h"
 
@@ -71,6 +74,7 @@ private:
     Button volume_down_button_;
     AssistantCoreLcdDisplay* display_;
     std::unique_ptr<AdcBatteryMonitor> battery_monitor_;
+    ExternalPower external_power_;  // main task only
     std::unique_ptr<IdlePowerManager> power_;
     esp_lcd_panel_handle_t panel_ = nullptr;
 
@@ -96,13 +100,15 @@ private:
 
     // Screen off after 1 min idle, power off after 5 min. The power key turns
     // the board back on. A board on USB cannot power off; it stays in standby
-    // (wake word off, CPU down-clocked) and a key wakes it.
+    // (wake word off, CPU down-clocked) and a key wakes it. So does a board
+    // with a timer or an alarm set, until it has rung.
     void InitializePower() {
         InitializePowerLatch();
         power_ = std::make_unique<IdlePowerManager>(IdlePowerManager::Config{
             .screen_off_seconds = 60,
             .standby_seconds = 5 * 60,
             .power_off = PowerOff,
+            .hold_power = []() { return AlarmService::GetInstance().HasPending(); },
         });
     }
 
@@ -111,8 +117,6 @@ private:
         // charger's open-drain status output: low while charging.
         battery_monitor_ = std::make_unique<AdcBatteryMonitor>(
             ADC_UNIT_2, ADC_CHANNEL_6, 100.0f, 100.0f, CHARGE_DETECT_PIN, true);
-        battery_monitor_->OnChargingStatusChanged(
-            [this](bool is_charging) { power_->SetOnBattery(!is_charging); });
     }
 
     void InitializeI2c() {
@@ -185,10 +189,43 @@ private:
                                      DISPLAY_MIRROR_Y, DISPLAY_SWAP_XY);
     }
 
+    // Every key and touch asks this first. True: it silenced an alarm or woke
+    // the screen, and does nothing else.
+    bool OnlyWakes() {
+        const bool silenced = AlarmService::GetInstance().StopRinging();
+        const bool woke = power_->WakeUp();
+        return silenced || woke;
+    }
+
+    void InitializeAlarms() {
+        AlarmService::GetInstance().Initialize({
+            .wake = [this]() { power_->WakeUp(); },
+            .on_change = nullptr,
+        });
+        // An update at night restarts the board: not on battery, and not just
+        // before an alarm.
+        Application::GetInstance().SetBackgroundUpdateGuard([this]() {
+            return external_power_.connected() && !AlarmService::GetInstance().DueWithin(15 * 60);
+        });
+    }
+
+    // For a new network, by voice while the old one still works.
+    void InitializeSystemTools() {
+        McpServer::GetInstance().AddTool(
+            "self.system.reconfigure_wifi",
+            "Put the device in Wi-Fi setup mode to change its network. The conversation ends at "
+            "once and the device stays offline until setup is done on a phone, so first tell the "
+            "user this and get a clear yes.",
+            PropertyList(), [this](const PropertyList&) -> ReturnValue {
+                EnterWifiConfigMode();
+                return true;
+            });
+    }
+
     void InitializeButtons() {
         // Boot button: click to enter WiFi config (during startup) or toggle chat
         boot_button_.OnClick([this]() {
-            if (power_->WakeUp()) {
+            if (OnlyWakes()) {
                 return;
             }
             auto& app = Application::GetInstance();
@@ -201,7 +238,7 @@ private:
 
         // Volume Up
         volume_up_button_.OnClick([this]() {
-            if (power_->WakeUp()) {
+            if (OnlyWakes()) {
                 return;
             }
             auto codec = GetAudioCodec();
@@ -214,7 +251,7 @@ private:
         });
 
         volume_up_button_.OnLongPress([this]() {
-            if (power_->WakeUp()) {
+            if (OnlyWakes()) {
                 return;
             }
             GetAudioCodec()->SetOutputVolume(100);
@@ -223,7 +260,7 @@ private:
 
         // Volume Down
         volume_down_button_.OnClick([this]() {
-            if (power_->WakeUp()) {
+            if (OnlyWakes()) {
                 return;
             }
             auto codec = GetAudioCodec();
@@ -235,8 +272,17 @@ private:
             GetDisplay()->ShowNotification(Lang::Strings::VOLUME + std::to_string(volume));
         });
 
+        // Wi-Fi setup at any time, as on the 2.0" Touch: BOOT opens it only
+        // while the board starts.
+        volume_down_button_.OnMultipleClick([this]() {
+            if (OnlyWakes()) {
+                return;
+            }
+            EnterWifiConfigMode();
+        }, 5);
+
         volume_down_button_.OnLongPress([this]() {
-            if (power_->WakeUp()) {
+            if (OnlyWakes()) {
                 return;
             }
             GetAudioCodec()->SetOutputVolume(0);
@@ -257,6 +303,8 @@ public:
         GetBacklight()->RestoreBrightness();
 
         InitializeBattery();
+        InitializeAlarms();
+        InitializeSystemTools();
     }
 
     virtual AudioCodec* GetAudioCodec() override {
@@ -289,6 +337,13 @@ public:
         charging = battery_monitor_->IsCharging();
         discharging = !charging;
         level = battery_monitor_->GetBatteryLevel();
+        // The status bar asks every second, on the main task.
+        if (external_power_.Update(charging, level, battery_monitor_->last_reading_us(),
+                                   esp_timer_get_time())) {
+            ESP_LOGI(TAG, "Power: %s (charging=%d, level=%d%%)",
+                     external_power_.connected() ? "cable" : "battery", charging, level);
+            power_->SetOnBattery(!external_power_.connected());
+        }
         return true;
     }
 

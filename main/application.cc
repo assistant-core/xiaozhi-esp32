@@ -14,6 +14,7 @@
 
 #include <driver/gpio.h>
 #include <esp_log.h>
+#include <esp_random.h>
 #include <arpa/inet.h>
 #include <cJSON.h>
 #include <algorithm>
@@ -307,6 +308,7 @@ void Application::Run() {
                 // SystemInfo::PrintTaskList();
                 // SystemInfo::PrintTaskCpuUsage(pdMS_TO_TICKS(1000));
             }
+            MaybeCheckInBackground();
         }
         if (bits & MAIN_EVENT_STARTUP_HINT_TIMEOUT) {
             HideStartupWakeWordHint();
@@ -385,10 +387,19 @@ void Application::HandleActivationDoneEvent() {
 
     // Release OTA object after activation is complete
     ota_.reset();
+    background_check_.Start(esp_timer_get_time(), esp_random());
+    bool quiet_boot = false;
+    {
+        Settings settings("ota", true);
+        quiet_boot = settings.GetBool("quiet_boot");
+        if (quiet_boot) {
+            settings.EraseKey("quiet_boot");
+        }
+    }
     auto& board = Board::GetInstance();
     board.SetPowerSaveLevel(PowerSaveLevel::LOW_POWER);
 
-    if (!has_error) {
+    if (!has_error && !quiet_boot) {
         Schedule([this]() {
             // Play the success sound to indicate the device is ready
             audio_service_.PlaySound(Lang::Sounds::OGG_SUCCESS);
@@ -566,6 +577,63 @@ void Application::CheckNewVersion() {
                 break;
             }
         }
+    }
+}
+
+// A unit that stays plugged in reaches the boot check only after a power cut:
+// ask the server again now and then, for the time and for new firmware.
+// Nothing shows on the screen, and a failure is only logged.
+void Application::MaybeCheckInBackground() {
+    if (background_check_running_ || !startup_completed_ || activation_task_handle_ != nullptr ||
+        GetDeviceState() != kDeviceStateIdle ||
+        (protocol_ && protocol_->IsAudioChannelOpened()) ||
+        !background_check_.Due(esp_timer_get_time(), time(nullptr))) {
+        return;
+    }
+    background_check_running_ = true;
+    auto created = xTaskCreate(
+        [](void* arg) {
+            auto app = static_cast<Application*>(arg);
+            {
+                Ota ota;
+                const bool ok = ota.CheckVersion().has_value();
+                app->Schedule([app, ok, found = ok && ota.HasNewVersion(),
+                               url = ota.GetFirmwareUrl(), version = ota.GetFirmwareVersion()]() {
+                    app->background_check_running_ = false;
+                    app->background_check_.Done(esp_timer_get_time(), ok);
+                    ESP_LOGI(TAG, "Background check %s", ok ? "done" : "failed");
+                    if (found) {
+                        app->InstallBackgroundUpdate(url, version);
+                    }
+                });
+            }
+            vTaskDelete(NULL);
+        },
+        "background_check", 4096 * 2, this, 2, nullptr);
+    if (created != pdPASS) {
+        ESP_LOGW(TAG, "Background check: no memory for the task");
+        background_check_running_ = false;
+        background_check_.Done(esp_timer_get_time(), false);
+    }
+}
+
+// Runs on the main task, so no conversation can start between the checks here
+// and the update.
+void Application::InstallBackgroundUpdate(const std::string& url, const std::string& version) {
+    if (!BackgroundCheck::IsQuietTime(time(nullptr))) {
+        ESP_LOGI(TAG, "Firmware %s waits for the night", version.c_str());
+        return;
+    }
+    if (version == failed_update_ || GetDeviceState() != kDeviceStateIdle ||
+        (protocol_ && protocol_->IsAudioChannelOpened()) ||
+        (background_update_guard_ && !background_update_guard_())) {
+        ESP_LOGI(TAG, "Firmware %s not installed now", version.c_str());
+        return;
+    }
+    if (!UpgradeFirmware(url, version, true)) {
+        failed_update_ = version;
+        // Out of the upgrading state, or the device answers nothing until a reboot.
+        SetDeviceState(kDeviceStateIdle);
     }
 }
 
@@ -1006,6 +1074,10 @@ void Application::HandleStopListeningEvent() {
             protocol_->SendStopListening();
         }
         SetDeviceState(kDeviceStateIdle);
+    } else if (state == kDeviceStateConnecting) {
+        // Let go before the channel opened: ContinueOpenAudioChannel gives up
+        // in any other state. Else the device would listen with nobody holding.
+        SetDeviceState(kDeviceStateIdle);
     }
 }
 
@@ -1393,6 +1465,10 @@ void Application::AbortSpeaking(AbortReason reason) {
 
 void Application::SetListeningMode(ListeningMode mode) {
     listening_mode_ = mode;
+    if (mode == kListeningModeManualStop) {
+        // Push to talk: say when to start talking. Connecting takes about a second.
+        play_popup_on_listening_ = true;
+    }
     SetDeviceState(kDeviceStateListening);
 }
 
@@ -1416,7 +1492,7 @@ void Application::Reboot() {
     esp_restart();
 }
 
-bool Application::UpgradeFirmware(const std::string& url, const std::string& version) {
+bool Application::UpgradeFirmware(const std::string& url, const std::string& version, bool quiet) {
     auto& board = Board::GetInstance();
     auto display = board.GetDisplay();
 
@@ -1435,7 +1511,7 @@ bool Application::UpgradeFirmware(const std::string& url, const std::string& ver
     ESP_LOGI(TAG, "Starting firmware upgrade from URL: %s", upgrade_url.c_str());
 
     Alert(Lang::Strings::OTA_UPGRADE, Lang::Strings::UPGRADING, "download",
-          Lang::Sounds::OGG_UPGRADE);
+          quiet ? std::string_view() : Lang::Sounds::OGG_UPGRADE);
     vTaskDelay(pdMS_TO_TICKS(3000));
 
     SetDeviceState(kDeviceStateUpgrading);
@@ -1465,7 +1541,7 @@ bool Application::UpgradeFirmware(const std::string& url, const std::string& ver
         audio_service_.Start();                              // Restart audio service
         board.SetPowerSaveLevel(PowerSaveLevel::LOW_POWER);  // Restore power save level
         Alert(Lang::Strings::ERROR, Lang::Strings::UPGRADE_FAILED, "cancel",
-              Lang::Sounds::OGG_EXCLAMATION);
+              quiet ? std::string_view() : Lang::Sounds::OGG_EXCLAMATION);
         vTaskDelay(pdMS_TO_TICKS(3000));
         return false;
     } else {
@@ -1473,6 +1549,10 @@ bool Application::UpgradeFirmware(const std::string& url, const std::string& ver
         ESP_LOGI(TAG, "Firmware upgrade successful, rebooting...");
         display->SetChatMessage("system", "Upgrade successful, rebooting...");
         vTaskDelay(pdMS_TO_TICKS(1000));  // Brief pause to show message
+        if (quiet) {
+            Settings settings("ota", true);
+            settings.SetBool("quiet_boot", true);
+        }
         Reboot();
         return true;
     }

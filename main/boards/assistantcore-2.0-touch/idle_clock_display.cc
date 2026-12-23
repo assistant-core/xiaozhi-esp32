@@ -1,5 +1,6 @@
 #include "idle_clock_display.h"
 
+#include "alarm_service.h"
 #include "application.h"
 #include "assets/lang_config.h"
 #include "board.h"
@@ -209,7 +210,7 @@ void IdleClockDisplay::SetupUI() {
                           LV_FLEX_ALIGN_CENTER);
     lv_obj_add_flag(clock_box_, LV_OBJ_FLAG_HIDDEN);
 
-    // Battery on the left, network on the right. 80% wide to stay clear of
+    // Battery on the left, the next timer or alarm, network on the right. 80% wide to stay clear of
     // rounded screen corners.
     lv_obj_t* header = CreateBox(clock_box_);
     lv_obj_set_size(header, LV_PCT(80), LV_SIZE_CONTENT);
@@ -222,6 +223,9 @@ void IdleClockDisplay::SetupUI() {
     lv_label_set_text(clock_battery_icon_, "");
     clock_battery_label_ = lv_label_create(battery);
     lv_label_set_text(clock_battery_label_, "");
+    clock_alarm_label_ = lv_label_create(header);
+    lv_obj_set_style_text_font(clock_alarm_label_, &lv_font_montserrat_14, 0);
+    lv_label_set_text(clock_alarm_label_, "");
     clock_network_label_ = lv_label_create(header);
     lv_obj_set_style_text_font(clock_network_label_, icon_font, 0);
     lv_label_set_text(clock_network_label_, "");
@@ -309,6 +313,7 @@ void IdleClockDisplay::ApplyClockTheme(Theme* theme) {
     }
     lv_obj_set_style_text_color(clock_battery_label_, lv_color_hex(palette.muted), 0);
     lv_obj_set_style_text_color(clock_network_label_, lv_color_hex(palette.muted), 0);
+    lv_obj_set_style_text_color(clock_alarm_label_, lv_color_hex(palette.colon), 0);
     lv_obj_set_style_text_color(clock_date_label_, lv_color_hex(palette.muted), 0);
     lv_obj_set_style_text_color(clock_place_label_, lv_color_hex(palette.text), 0);
     lv_obj_set_style_text_color(clock_range_label_, lv_color_hex(palette.muted), 0);
@@ -378,6 +383,27 @@ bool IdleClockDisplay::ChatAreaEmpty() {
 #endif
 }
 
+// A bell with the time left on a timer, or when an alarm of the next 24 hours
+// rings. Empty for none.
+static std::string NextAlarmText() {
+    const auto next = AlarmService::GetInstance().GetNext();
+    const int64_t left_us = next.due_us - esp_timer_get_time();
+    const int left = static_cast<int>((left_us + 999999) / 1000000);
+    if (!next.any || left_us < 0 || left > 24 * 3600) {
+        return "";
+    }
+    char text[32];
+    if (!next.timer) {
+        snprintf(text, sizeof(text), LV_SYMBOL_BELL " %02d:%02d", next.hour, next.minute);
+    } else if (left >= 3600) {
+        snprintf(text, sizeof(text), LV_SYMBOL_BELL " %d:%02d:%02d", left / 3600, left / 60 % 60,
+                 left % 60);
+    } else {
+        snprintf(text, sizeof(text), LV_SYMBOL_BELL " %d:%02d", left / 60, left % 60);
+    }
+    return text;
+}
+
 // Mirrors the status bar's battery and network icons and adds the battery level.
 void IdleClockDisplay::RefreshClockHeader() {
     int level = -1;
@@ -386,10 +412,15 @@ void IdleClockDisplay::RefreshClockHeader() {
     if (!Board::GetInstance().GetBatteryLevel(level, charging, discharging)) {
         level = -1;
     }
+    const auto alarm = NextAlarmText();
 
     DisplayLockGuard lock(this);
     if (clock_box_ == nullptr) {
         return;
+    }
+    if (alarm != clock_alarm_shown_) {
+        clock_alarm_shown_ = alarm;
+        lv_label_set_text(clock_alarm_label_, alarm.c_str());
     }
     if (battery_icon_ != clock_battery_shown_) {
         clock_battery_shown_ = battery_icon_;
@@ -462,7 +493,8 @@ void IdleClockDisplay::RefreshIdleClock(bool force) {
     // Read under the lock: the player's tasks refresh the clock too, and a
     // state read before a wait could put the clock over a conversation.
     const bool idle = Application::GetInstance().GetDeviceState() == kDeviceStateIdle;
-    const bool visible = idle && tm_now.tm_year >= kFirstValidYear - 1900 &&
+    const bool visible = idle && esp_timer_get_time() >= clock_held_until_us_.load() &&
+                         tm_now.tm_year >= kFirstValidYear - 1900 &&
                          ChatAreaEmpty() &&
                          lv_obj_has_flag(notification_label_, LV_OBJ_FLAG_HIDDEN);
     // While music plays, the player screen covers the screen instead.
@@ -504,7 +536,10 @@ void IdleClockDisplay::RefreshIdleClock(bool force) {
     if (IsNight(tm_now) != clock_night_) {
         clock_night_ = !clock_night_;
         ApplyClockTheme(current_theme_);
-        RefreshClockHeader();  // recolors the battery
+        // Recolors the battery at the next header refresh, within a second. Not
+        // here: the player's tasks get here too, and the battery is read on the
+        // main task only.
+        clock_battery_level_ = -2;
     }
     clock_minute_ = minute;
     const int values[4] = {tm_now.tm_hour / 10, tm_now.tm_hour % 10, tm_now.tm_min / 10,

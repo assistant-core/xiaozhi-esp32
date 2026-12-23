@@ -19,6 +19,7 @@
 #include "audio_service.h"
 #include "device_state.h"
 #include "device_state_machine.h"
+#include "background_check.h"
 #include "notify/notify_player.h"
 
 // Main event bits
@@ -110,9 +111,25 @@ public:
      */
     void StopListening();
 
+    // Push to talk can start now: nothing else is going on, or the reply being
+    // spoken is to an earlier push. In a hands-free conversation the
+    // microphone is open already, and letting go would end it.
+    bool CanPushToTalk() const {
+        const auto state = GetDeviceState();
+        return state == kDeviceStateIdle ||
+               (state == kDeviceStateSpeaking && listening_mode_ == kListeningModeManualStop);
+    }
+
     void Reboot();
     void WakeWordInvoke(const std::string& wake_word);
-    bool UpgradeFirmware(const std::string& url, const std::string& version = "");
+    // quiet: no sounds, for an update nobody asked for. The restart after it is quiet too.
+    bool UpgradeFirmware(const std::string& url, const std::string& version = "",
+                         bool quiet = false);
+    // Asked on the main task before an update found in the background is
+    // installed. Without one it may always go ahead. Set it before Run().
+    void SetBackgroundUpdateGuard(std::function<bool()> guard) {
+        background_update_guard_ = std::move(guard);
+    }
     bool CanEnterSleepMode();
     void SendMcpMessage(const std::string& payload);
     void RegisterMcpBroadcastCallback(std::function<void(const std::string&)> callback);
@@ -171,6 +188,14 @@ private:
 
     int clock_ticks_ = 0;
     TaskHandle_t activation_task_handle_ = nullptr;
+
+    // Clock and firmware check while the device stays on. Main task only.
+    BackgroundCheck background_check_;
+    bool background_check_running_ = false;
+    std::string failed_update_;  // a version that did not install since boot
+    std::function<bool()> background_update_guard_;
+    void MaybeCheckInBackground();
+    void InstallBackgroundUpdate(const std::string& url, const std::string& version);
 
 
     // Event handlers

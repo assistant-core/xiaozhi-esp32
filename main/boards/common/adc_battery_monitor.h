@@ -16,6 +16,9 @@ public:
     bool IsCharging();
     bool IsDischarging();
     uint8_t GetBatteryLevel();
+    // The last GetBatteryLevel() that read the ADC, in esp_timer time, or 0 for
+    // none yet: until then the level is a placeholder.
+    int64_t last_reading_us() const { return last_reading_us_; }
 
     void OnChargingStatusChanged(std::function<void(bool)> callback);
 
@@ -26,6 +29,7 @@ private:
     esp_timer_handle_t timer_handle_ = nullptr;
     bool is_charging_ = false;
     uint8_t last_level_ = 100;  // the last good reading
+    int64_t last_reading_us_ = 0;
     std::function<void(bool)> on_charging_status_changed_;
 
     void CheckBatteryStatus();

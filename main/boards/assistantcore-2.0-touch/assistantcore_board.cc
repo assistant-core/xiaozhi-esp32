@@ -1,16 +1,19 @@
 #include "adc_battery_monitor.h"
+#include "alarm_service.h"
 #include "application.h"
 #include "assets/lang_config.h"
 #include "idle_clock_display.h"
 #include "button.h"
 #include "codecs/box_audio_codec.h"
 #include "config.h"
+#include "external_power.h"
 #include "i2c_device.h"
 #include "idle_power_manager.h"
 #include "mcp_server.h"
 #include "media_player.h"
 #include "media_tools.h"
 #include "settings.h"
+#include "touch_gesture.h"
 #include "weather_service.h"
 #include "wifi_board.h"
 
@@ -22,6 +25,7 @@
 #include <esp_log.h>
 #include <esp_timer.h>
 
+#include <atomic>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -79,6 +83,16 @@ public:
         uint8_t chip_id = ReadReg(0xA7);
         ESP_LOGI(TAG, "Get touch chip ID: 0x%02X", chip_id);
         read_buffer_ = new uint8_t[6];
+        // By default the chip resets itself after 5 s of touch without a
+        // gesture and after a 10 s press, which reads as letting go. 0 turns
+        // both off, for push to talk (CST816S registers AutoReset and
+        // LongPressTime).
+        for (uint8_t reg : {0xFB, 0xFC}) {
+            const uint8_t data[] = {reg, 0};
+            if (i2c_master_transmit(i2c_device_, data, sizeof(data), 50) != ESP_OK) {
+                ESP_LOGW(TAG, "Touch register 0x%02X not written", reg);
+            }
+        }
     }
 
     ~Cst816x() {
@@ -153,6 +167,7 @@ private:
     Button volume_down_button_;
     IdleClockDisplay* display_;
     std::unique_ptr<AdcBatteryMonitor> battery_monitor_;
+    ExternalPower external_power_;  // main task only
     std::unique_ptr<IdlePowerManager> power_;
     esp_lcd_panel_handle_t panel_ = nullptr;
 
@@ -177,7 +192,10 @@ private:
     void InitializeMedia() {
         MediaPlayer::GetInstance().Initialize({
             .can_play =
-                []() { return Application::GetInstance().GetDeviceState() == kDeviceStateIdle; },
+                [this]() {
+                    return Application::GetInstance().GetDeviceState() == kDeviceStateIdle &&
+                           !AlarmService::GetInstance().IsRinging() && !AwaitingReply();
+                },
             .on_change =
                 [this]() {
                     if (!MediaPlayer::GetInstance().IsActive()) {
@@ -225,8 +243,6 @@ private:
         // charger's open-drain status output: low while charging.
         battery_monitor_ = std::make_unique<AdcBatteryMonitor>(
             ADC_UNIT_2, ADC_CHANNEL_6, 100.0f, 100.0f, CHARGE_DETECT_PIN, true);
-        battery_monitor_->OnChargingStatusChanged(
-            [this](bool is_charging) { power_->SetOnBattery(!is_charging); });
     }
 
     void InitializeI2c() {
@@ -245,51 +261,79 @@ private:
         ESP_ERROR_CHECK(i2c_new_master_bus(&i2c_bus_cfg, &i2c_bus_));
     }
 
-    // A touch wakes the screen; a double tap starts or stops a chat. A single
-    // tap does nothing more, and the touch that wakes a dark screen does not
-    // count as a tap, so waking the screen never starts a chat.
-    static constexpr int64_t kTapMaxUs = 300 * 1000;        // longer is a hold
-    static constexpr int64_t kDoubleTapGapUs = 400 * 1000;  // release to next press
+    // Push to talk leaves the device idle between letting go and the reply.
+    // Neither music nor the clock must come back in between.
+    static constexpr int64_t kReplyWaitUs = 15 * 1000000;
+    // The last word often ends as the finger lifts.
+    static constexpr int kHoldTailMs = 200;
+    std::atomic<int64_t> awaiting_reply_until_us_{0};
 
+    bool AwaitingReply() const { return esp_timer_get_time() < awaiting_reply_until_us_.load(); }
+
+    // A touch wakes the screen or silences an alarm. A double tap starts or
+    // stops a chat. Holding the screen is push to talk: the assistant answers
+    // when it is let go. A single tap does nothing more, and neither does the
+    // touch that woke the screen.
     static void touchpad_daemon(void *param) {
         vTaskDelay(pdMS_TO_TICKS(2000));
         auto &board = (AssistantCoreBoard&)Board::GetInstance();
+        auto &app = Application::GetInstance();
         auto touchpad = board.GetTouchpad();
-        bool was_touched = false;
-        bool waking_touch = false;
+        TouchGesture gesture;
+        bool talking = false;
         int failures = 0;
-        int64_t press_us = 0;
-        int64_t tap_release_us = 0;  // a first tap waiting for its second, or 0
         while (1) {
+            vTaskDelay(pdMS_TO_TICKS(50));
+            if (board.AwaitingReply() && app.GetDeviceState() == kDeviceStateSpeaking) {
+                // The reply is here: when it ends, idle means idle again.
+                board.awaiting_reply_until_us_ = 0;
+                board.display_->HoldClock(0);
+            }
             if (!touchpad->UpdateTouchPoint()) {
                 // Keep the last state; log the first failure, then every 10 s.
                 if (++failures == 1 || failures % 200 == 0) {
                     ESP_LOGW(TAG, "Touch read failed (%d in a row)", failures);
                 }
-                vTaskDelay(pdMS_TO_TICKS(50));
-                continue;
-            }
-            failures = 0;
-            const int64_t now_us = esp_timer_get_time();
-            if (touchpad->GetTouchPoint().num > 0) {
-                if (!was_touched) {
-                    was_touched = true;
-                    press_us = now_us;
-                    waking_touch = board.power_->WakeUp();
+                if (!talking) {
+                    continue;
                 }
-            } else if (was_touched) {
-                was_touched = false;
-                if (waking_touch || now_us - press_us > kTapMaxUs) {
-                    tap_release_us = 0;
-                } else if (tap_release_us != 0 && press_us - tap_release_us <= kDoubleTapGapUs) {
-                    tap_release_us = 0;
+                // Go on with the last state, so the hold still ends at its limit.
+            } else {
+                failures = 0;
+            }
+            switch (gesture.Update(touchpad->GetTouchPoint().num > 0, esp_timer_get_time())) {
+                case TouchGesture::Event::kPress:
+                    if (board.OnlyWakes()) {
+                        gesture.IgnorePress();
+                    }
+                    break;
+                case TouchGesture::Event::kDoubleTap:
                     ESP_LOGI(TAG, "Double tap: toggle chat");
-                    Application::GetInstance().ToggleChatState();
-                } else {
-                    tap_release_us = now_us;
-                }
+                    app.ToggleChatState();
+                    break;
+                case TouchGesture::Event::kHoldStart:
+                    talking = app.CanPushToTalk();
+                    if (talking) {
+                        ESP_LOGI(TAG, "Hold: push to talk");
+                        board.awaiting_reply_until_us_ = 0;
+                        app.StartListening();
+                    }
+                    break;
+                case TouchGesture::Event::kHoldEnd:
+                    if (talking) {
+                        talking = false;
+                        vTaskDelay(pdMS_TO_TICKS(kHoldTailMs));
+                        if (app.GetDeviceState() == kDeviceStateListening) {
+                            const int64_t until_us = esp_timer_get_time() + kReplyWaitUs;
+                            board.awaiting_reply_until_us_ = until_us;
+                            board.display_->HoldClock(until_us);
+                        }
+                        app.StopListening();
+                    }
+                    break;
+                default:
+                    break;
             }
-            vTaskDelay(pdMS_TO_TICKS(50));
         }
         vTaskDelete(NULL);
     }
@@ -346,10 +390,44 @@ private:
                                          DISPLAY_MIRROR_Y, DISPLAY_SWAP_XY);
     }
 
+    // Every key and touch asks this first. True: it silenced an alarm or woke
+    // the screen, and does nothing else.
+    bool OnlyWakes() {
+        const bool silenced = AlarmService::GetInstance().StopRinging();
+        const bool woke = power_->WakeUp();
+        return silenced || woke;
+    }
+
+    void InitializeAlarms() {
+        AlarmService::GetInstance().Initialize({
+            .wake = [this]() { power_->WakeUp(); },
+            .on_change = [this]() { display_->RefreshMedia(); },
+        });
+        // An update at night restarts the board: not on battery, and not just
+        // before an alarm.
+        Application::GetInstance().SetBackgroundUpdateGuard([this]() {
+            return external_power_.connected() && !AlarmService::GetInstance().DueWithin(15 * 60) &&
+                   !MediaPlayer::GetInstance().IsActive();
+        });
+    }
+
+    // For a new network, by voice while the old one still works.
+    void InitializeSystemTools() {
+        McpServer::GetInstance().AddTool(
+            "self.system.reconfigure_wifi",
+            "Put the device in Wi-Fi setup mode to change its network. The conversation ends at "
+            "once and the device stays offline until setup is done on a phone, so first tell the "
+            "user this and get a clear yes.",
+            PropertyList(), [this](const PropertyList&) -> ReturnValue {
+                EnterWifiConfigMode();
+                return true;
+            });
+    }
+
     void InitializeButtons() {
         // Boot button: click to enter WiFi config (during startup) or toggle chat
         boot_button_.OnClick([this]() {
-            if (power_->WakeUp()) {
+            if (OnlyWakes()) {
                 return;
             }
             auto& app = Application::GetInstance();
@@ -361,7 +439,7 @@ private:
         });
 
         boot_button_.OnMultipleClick([this]() {
-            if (power_->WakeUp()) {
+            if (OnlyWakes()) {
                 return;
             }
             EnterWifiConfigMode();
@@ -369,7 +447,7 @@ private:
 
         // Volume Up
         volume_up_button_.OnClick([this]() {
-            if (power_->WakeUp()) {
+            if (OnlyWakes()) {
                 return;
             }
             auto codec = GetAudioCodec();
@@ -382,14 +460,14 @@ private:
         });
 
         volume_up_button_.OnDoubleClick([this]() {
-            if (power_->WakeUp()) {
+            if (OnlyWakes()) {
                 return;
             }
             Application::GetInstance().ToggleChatState();
         });
 
         volume_up_button_.OnLongPress([this]() {
-            if (power_->WakeUp()) {
+            if (OnlyWakes()) {
                 return;
             }
             GetAudioCodec()->SetOutputVolume(100);
@@ -398,7 +476,7 @@ private:
 
         // Volume Down
         volume_down_button_.OnClick([this]() {
-            if (power_->WakeUp()) {
+            if (OnlyWakes()) {
                 return;
             }
             auto codec = GetAudioCodec();
@@ -412,14 +490,14 @@ private:
 
         // Wi-Fi setup from outside the case (the BOOT button sits inside it).
         volume_down_button_.OnMultipleClick([this]() {
-            if (power_->WakeUp()) {
+            if (OnlyWakes()) {
                 return;
             }
             EnterWifiConfigMode();
         }, 5);
 
         volume_down_button_.OnLongPress([this]() {
-            if (power_->WakeUp()) {
+            if (OnlyWakes()) {
                 return;
             }
             GetAudioCodec()->SetOutputVolume(0);
@@ -443,6 +521,8 @@ public:
         InitializeBattery();
         InitializeWeather();
         InitializeMedia();
+        InitializeAlarms();
+        InitializeSystemTools();
     }
 
     Cst816x *GetTouchpad() {
@@ -479,6 +559,13 @@ public:
         charging = battery_monitor_->IsCharging();
         discharging = !charging;
         level = battery_monitor_->GetBatteryLevel();
+        // The status bar asks every second, on the main task.
+        if (external_power_.Update(charging, level, battery_monitor_->last_reading_us(),
+                                   esp_timer_get_time())) {
+            ESP_LOGI(TAG, "Power: %s (charging=%d, level=%d%%)",
+                     external_power_.connected() ? "cable" : "battery", charging, level);
+            power_->SetOnBattery(!external_power_.connected());
+        }
         return true;
     }
 

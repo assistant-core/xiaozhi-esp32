@@ -101,6 +101,7 @@ uint8_t AdcBatteryMonitor::GetBatteryLevel() {
     esp_err_t err = adc_battery_estimation_get_capacity(adc_battery_estimation_handle_, &capacity);
     if (err == ESP_OK) {
         last_level_ = (uint8_t)capacity;
+        last_reading_us_ = esp_timer_get_time();
     }
     // A read on ADC2 fails whenever Wi-Fi holds the converter: keep the last
     // level instead of jumping to 100%.

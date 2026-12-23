@@ -41,6 +41,9 @@ public:
         // the codec. The screen still turns off. Call KeepAwakeEnded() when it
         // turns false.
         std::function<bool()> keep_awake;
+        // While true, power_off waits: an alarm is set, and a board that is
+        // off cannot ring. The board still goes into standby.
+        std::function<bool()> hold_power;
     };
 
     explicit IdlePowerManager(Config config);

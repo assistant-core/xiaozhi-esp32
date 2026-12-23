@@ -109,9 +109,15 @@ int main(int argc, char** argv) {
     CHECK(argc == 2);
     std::string test = argv[1];
     bool music = false;
+    bool alarm = false;
+    int power_offs = 0;
     auto& audio = Application::GetInstance().audio;
     auto& board = Board::GetInstance();
-    IdlePowerManager power({.keep_awake = [&]() { return music; }});
+    IdlePowerManager power({
+        .power_off = test == "alarm_set" ? std::function<void()>([&]() { power_offs++; }) : nullptr,
+        .keep_awake = [&]() { return music; },
+        .hold_power = [&]() { return alarm; },
+    });
     auto screen_off = [&]() { return board.display.asleep && board.backlight.level == 0; };
     auto standby = [&]() { return !audio.wake_word && cpu_min == 40; };
 
@@ -175,6 +181,19 @@ int main(int argc, char** argv) {
         power.SetOnBattery(true);
         Tick(300);
         CHECK(standby());
+    } else if (test == "alarm_set") {
+        // Standby, but the power stays on for the alarm.
+        alarm = true;
+        Tick(3000);
+        CHECK(standby() && screen_off() && power_offs == 0);
+        CHECK(power.WakeUp());
+        Tick(1);
+        CHECK(!standby() && audio.wake_word);
+        Tick(400);
+        CHECK(standby() && power_offs == 0);
+        alarm = false;
+        Tick(61);
+        CHECK(power_offs == 1);
     } else {
         CHECK(false);
     }
@@ -225,6 +244,9 @@ class IdlePowerManagerTest(unittest.TestCase):
 
     def test_charging_cancels_a_waiting_standby(self):
         self.run_case("charging")
+
+    def test_an_alarm_holds_the_power(self):
+        self.run_case("alarm_set")
 
 
 if __name__ == "__main__":
