@@ -130,6 +130,11 @@ public:
         if (bottom_bar_ != nullptr) {  // subtitles under the face
             lv_obj_set_style_pad_bottom(bottom_bar_, 12, 0);
             lv_obj_set_width(chat_message_label_, LV_HOR_RES * 4 / 5);
+            // The inset icons leave no room for "Đang lắng nghe..." between
+            // them, so the status text gets its own line under the icons.
+            lv_obj_update_layout(top_bar_);
+            lv_obj_set_style_pad_top(status_bar_, 0, 0);
+            lv_obj_set_y(status_bar_, lv_obj_get_height(top_bar_));
         }
         lv_obj_set_width(low_battery_popup_, LV_HOR_RES * 3 / 4);
         lv_obj_align(low_battery_popup_, LV_ALIGN_BOTTOM_MID, 0, -12);
