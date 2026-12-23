@@ -1,35 +1,57 @@
 # Assistant Core firmware for ESP32
 
-Vietnamese voice assistant firmware for ESP32-S3 speakers, made for [Assistant Core](https://assistantcore.com) and based on [78/xiaozhi-esp32](https://github.com/78/xiaozhi-esp32). Say "Hi Lily" to start talking.
+Vietnamese voice assistant firmware for ESP32 boards, made for [Assistant Core](https://assistantcore.com) and based on [78/xiaozhi-esp32](https://github.com/78/xiaozhi-esp32). Any board XiaoZhi supports can use it.
 
-**[Install from your browser](https://docs.assistantcore.com/en/devices/flash-firmware)** · [Hướng dẫn tiếng Việt](https://docs.assistantcore.com/devices/flash-firmware)
+[Hướng dẫn tiếng Việt](https://docs.assistantcore.com/devices) · [Device docs](https://docs.assistantcore.com/en/devices)
 
-| Board | Device |
+## Ready-made firmware
+
+We publish builds for the boards we own. **[Install from your browser](https://docs.assistantcore.com/en/devices/flash-firmware)**, no tools needed.
+
+| Device | Firmware |
 | --- | --- |
-| `ostb-xiaozhi-3st` (`ostb-3st`) | 2.0" touch screen, 2 mics |
-| `ostb-2st-wifi-double-mic-en` | 1.83" screen, 2 mics |
-| `xingzhi-cube-1.54tft-wifi` | 1.54" screen cube |
-| `bread-compact-wifi` | Breadboard kit, 128x32 OLED |
+| 2.0" touch screen, 2 mics (`ostb-3st`) | `ostb-xiaozhi-3st` |
+| 1.83" screen, 2 mics | `ostb-2st-wifi-double-mic-en` |
+| 1.54" screen cube | `xingzhi-cube-1.54tft-wifi` |
+| Breadboard kit, 128x32 OLED | `bread-compact-wifi` |
 
-The first install is over USB and replaces the firmware on the device. [Back it up](https://docs.espressif.com/projects/esptool/en/latest/esp32s3/esptool/basic-commands.html) first if you may want to go back. Later versions arrive over Wi-Fi.
+Installing replaces the firmware on the device. [Back it up](https://docs.espressif.com/projects/esptool/en/latest/esp32s3/esptool/basic-commands.html) first if you may want to go back.
 
-<details>
-<summary>Build from source</summary>
+## Any other board
 
-```bash
-git clone https://github.com/assistant-core/xiaozhi-esp32.git
-git clone https://github.com/assistant-core/esp-wifi-connect.git
-docker run --rm -v "$PWD:/libs" -w /libs/xiaozhi-esp32 espressif/idf:release-v6.1 \
-  python3 scripts/build.py ostb-xiaozhi-3st --language vi-VN --wake-word wn9_hilili_tts
-```
+**Already running XiaoZhi?** Keep that firmware and [change its OTA URL](https://docs.assistantcore.com/en/devices/configure-ota-url) to `https://api.assistantcore.com/voice/ota`.
 
-The full image is `build/merged-binary.bin`, flashed at `0x0`.
+**Want this firmware on it?** Build it for your board with Docker. The Assistant Core server is already set.
 
-</details>
+1. Get the code. Both repositories must sit side by side.
+
+   ```bash
+   git clone https://github.com/assistant-core/xiaozhi-esp32.git
+   git clone https://github.com/assistant-core/esp-wifi-connect.git
+   ```
+
+2. Find your board's name.
+
+   ```bash
+   python3 xiaozhi-esp32/scripts/build.py --list-boards
+   ```
+
+3. Build, with that name in place of `bread-compact-wifi-lcd`.
+
+   ```bash
+   docker run --rm -v "$PWD:/libs" -w /libs/xiaozhi-esp32 espressif/idf:release-v6.1 \
+     python3 scripts/build.py bread-compact-wifi-lcd --language vi-VN --wake-word wn9_hilili_tts
+   ```
+
+4. Flash `xiaozhi-esp32/build/merged-binary.bin` [from your browser](https://docs.assistantcore.com/en/devices/custom-flash) with **Quick Flash**.
+
+`wn9_hilili_tts` is the "Hi Lily" wake word. If the build rejects it, your chip cannot run it: leave out `--wake-word`. If the list shows several variants under your board, add `--name <variant>`.
+
+Your own hardware is not in the list? Follow the [custom board guide](docs/custom-board.md).
 
 ---
 
-The rest of this page is the original XiaoZhi README.
+Below is the original XiaoZhi README. Its flashing guide and [xiaozhi.me](https://xiaozhi.me) server are for the original firmware, not this one.
 
 # An MCP-based Chatbot
 
