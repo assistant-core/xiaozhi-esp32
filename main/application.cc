@@ -321,6 +321,15 @@ void Application::HandleNetworkConnectedEvent() {
     ESP_LOGI(TAG, "Network connected");
     auto state = GetDeviceState();
 
+    if (state == kDeviceStateAudioTesting) {
+        // A tap during Wi-Fi setup starts the microphone test. End it here and drop the
+        // recording, or the device would skip activation and stay in the test.
+        audio_service_.EnableAudioTesting(false);
+        audio_service_.ResetDecoder();
+        SetDeviceState(kDeviceStateWifiConfiguring);
+        state = kDeviceStateWifiConfiguring;
+    }
+
     if (state == kDeviceStateStarting || state == kDeviceStateWifiConfiguring) {
         // Network is ready, start activation
         SetDeviceState(kDeviceStateActivating);
