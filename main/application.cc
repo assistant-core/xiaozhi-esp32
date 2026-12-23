@@ -796,7 +796,9 @@ void Application::InitializeProtocol() {
                     std::lock_guard<std::mutex> lock(tts_buffer_mutex_);
                     epoch = tts_epoch_;
                 }
-                Schedule([this, epoch]() {
+                // The server gives a reason only when it cut the reply short.
+                const bool interrupted = cJSON_IsString(cJSON_GetObjectItem(root, "reason"));
+                Schedule([this, epoch, interrupted]() {
                     {
                         std::lock_guard<std::mutex> lock(tts_buffer_mutex_);
                         if (epoch != tts_epoch_) {
@@ -805,6 +807,11 @@ void Application::InitializeProtocol() {
                         tts_accepting_ = false;
                     }
                     if (GetDeviceState() == kDeviceStateSpeaking) {
+                        if (interrupted) {
+                            // Up to 1.2 s of the reply is still queued. Played on, it would
+                            // talk over the user and echo into the turn they just started.
+                            audio_service_.ResetDecoder();
+                        }
                         if (listening_mode_ == kListeningModeManualStop) {
                             SetDeviceState(kDeviceStateIdle);
                         } else {
@@ -1467,6 +1474,8 @@ void Application::AbortSpeaking(AbortReason reason) {
     CancelTts();
     ESP_LOGI(TAG, "Abort speaking");
     aborted_ = true;
+    // Silence now, not after the server's answer and the queued audio.
+    audio_service_.ResetDecoder();
     if (protocol_) {
         protocol_->SendAbortSpeaking(reason);
     }

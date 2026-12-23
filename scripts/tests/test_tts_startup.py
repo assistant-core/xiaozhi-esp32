@@ -45,16 +45,19 @@ int warnings=0;
 #define MAX_DECODE_PACKETS_IN_QUEUE 20
 struct AudioStreamPacket { int id; };
 using Packet=std::unique_ptr<AudioStreamPacket>;
-struct cJSON { const char* valuestring; };
+struct cJSON { const char* valuestring; const cJSON* reason=nullptr; };
 bool cJSON_IsString(const cJSON* s){return s && s->valuestring;}
 const cJSON* cJSON_GetObjectItem(const cJSON* s, const char* k){
     static const cJSON type{"tts"};
+    if(strcmp(k,"reason")==0) return s->reason;
     return strcmp(k,"type")==0 ? &type : s;
 }
 namespace Lang::Sounds { constexpr int OGG_POPUP=0; }
 struct Protocol {
     int listen_requests=0;
     void SendStartListening(int){++listen_requests;}
+    int aborts=0;
+    void SendAbortSpeaking(int){++aborts;}
     std::function<void(Packet)> audio;
     void OnIncomingAudio(std::function<void(Packet)> fn){audio=fn;}
     bool IsAudioChannelOpened(){return false;}
@@ -62,6 +65,7 @@ struct Protocol {
     void send(int n){audio(std::make_unique<AudioStreamPacket>(AudioStreamPacket{n}));}
 } proto;
 enum { kDeviceStateListening, kDeviceStateSpeaking, kDeviceStateIdle, kDeviceStateNotifying };
+using AbortReason=int;
 enum { kListeningModeAutoStop, kListeningModeManualStop, kListeningModeRealtime };
 struct Application {
     std::shared_ptr<Protocol> protocol_{&proto, [](Protocol*){}};
@@ -70,6 +74,7 @@ struct Application {
     void ConfigureWakeWordForListening(){}
     void StopNotification(){}
     void ResetProtocol();
+    void AbortSpeaking(AbortReason);
     void listening_event(){ @listening }
     void playback_drained(){ @drained }
     int device_state_=kDeviceStateListening, listening_mode_=0;
@@ -103,8 +108,9 @@ struct Application {
     }
     @members
     void setup(){ @audio }
-    void json(const char* state_value){
-        cJSON message{state_value};
+    void json(const char* state_value, const char* reason_value=nullptr){
+        cJSON reason{reason_value};
+        cJSON message{state_value, reason_value ? &reason : nullptr};
         auto root=&message;
         auto type=cJSON_GetObjectItem(root,"type");
         @json
@@ -185,6 +191,30 @@ int main(){
     sink.mic=true; sink.wake=false; sink.events.clear();
     a.json("start"); proto.send(14); a.drain();
     assert(sink.mic && !sink.wake && sink.events=="reset frame frame frame ");
+    // A plain stop lets the queued audio play out.
+    a.json("stop"); a.drain();
+    assert((q==std::vector<int>{14,2,3}) && a.device_state_==kDeviceStateListening);
+    // A stop with a reason drops it, and the microphone stays open.
+    a.json("start"); proto.send(16); a.drain();
+    assert(q.size()==3);
+    a.json("stop","barge_in"); proto.send(17); a.drain();
+    assert(q.empty() && sink.mic && a.device_state_==kDeviceStateListening);
+    // Late, after the device already listens: a prompt sound is not cut.
+    q={77};
+    a.json("stop","cancelled"); a.drain();
+    assert((q==std::vector<int>{77}));
+    // Superseded by the next reply: only the next reply is heard.
+    a.json("start"); proto.send(18); a.drain();
+    a.json("stop","barge_in"); a.json("start"); proto.send(19); a.drain();
+    assert((q==std::vector<int>{19,3}) && a.device_state_==kDeviceStateSpeaking);
+    // A tap is silent before the server answers, and stays so.
+    a.AbortSpeaking(0);
+    assert(q.empty() && proto.aborts==1 && a.aborted_);
+    proto.send(20); assert(q.empty());
+    a.json("stop","cancelled"); a.drain();
+    assert(q.empty() && a.device_state_==kDeviceStateListening);
+    a.json("start"); proto.send(14); a.drain();
+    assert(!a.aborted_);
     a.ResetProtocol(); a.json("start"); proto.send(15); a.drain();
     assert(!a.protocol_ && a.pending_tts_packets_.empty());
     assert((q==std::vector<int>{14,2,3}));
@@ -215,7 +245,7 @@ int main(){
                             block(tts, start) + ' else ' + block(tts, stop))
         code = code.replace('@cancel', '\n'.join(block(cc, marker) for marker in (
             'uint32_t Application::BeginTts()', 'void Application::ClearTtsBufferLocked()',
-            'void Application::CancelTts()')))
+            'void Application::CancelTts()', 'void Application::AbortSpeaking(')))
         code = code.replace('@reset', block(cc, 'void Application::ResetProtocol()'))
         code = code.replace('@listen_start', block(cc, 'void Application::StartListeningAudio()'))
         self.compile_and_run(code)
