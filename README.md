@@ -1,15 +1,23 @@
 > [!NOTE]
 > **Assistant Core fork** of [78/xiaozhi-esp32](https://github.com/78/xiaozhi-esp32): the firmware for [Assistant Core](https://assistantcore.com) ESP32 speakers.
 >
-> - Two boards, `assistantcore-1.83-2mic` and `assistantcore-2.0-touch`, that get updates from the Assistant Core OTA server.
+> - Two boards that get updates from the Assistant Core OTA server:
+>
+>   | Board | Hardware | Code |
+>   | --- | --- | --- |
+>   | `ostb-xiaozhi-3st` (also `ostb-3st`) | 2.0" touch, 2 mics, ESP32-S3 | This fork |
+>   | `ostb-2st-wifi-double-mic-en` | 1.83", 2 mics, ESP32-S3 | Upstream, plus our face, font and echo cancellation |
+>
+> - Ready-made firmware: [flash it from the browser](https://docs.assistantcore.com/en/devices/flash-firmware) ([tiếng Việt](https://docs.assistantcore.com/devices/flash-firmware)). A unit still on its original firmware needs this full install over USB the first time, not an OTA update, because its partition table can differ. [Back up the original flash](https://docs.espressif.com/projects/esptool/en/latest/esp32s3/esptool/basic-commands.html) first if you may want to go back.
 > - Vietnamese by default: the "Hi Lily" wake word, the Be Vietnam Pro font, an eyes face, a dark theme, and an idle flip clock on the 2.0" Touch.
 > - The Wi-Fi setup portal comes from [assistant-core/esp-wifi-connect](https://github.com/assistant-core/esp-wifi-connect). Its Advanced tab has no web-search API keys, because web search runs on the platform.
+> - Versions are upstream's plus our build number: `2.6.0.1` is our first build on 2.6.0.
 > - `assistantcore` is upstream plus our `local:` commits, rebased onto each upstream release. Earlier states are kept as `archive/*` tags.
 >
 > Build in `espressif/idf:release-v6.1`, with `esp-wifi-connect` cloned next to this repository:
 >
 > ```bash
-> python scripts/build.py assistantcore-2.0-touch --language vi-VN --wake-word wn9_hilili_tts
+> python scripts/build.py ostb-xiaozhi-3st --language vi-VN --wake-word wn9_hilili_tts
 > ```
 
 # An MCP-based Chatbot

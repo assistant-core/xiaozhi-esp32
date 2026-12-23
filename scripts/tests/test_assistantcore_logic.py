@@ -7,7 +7,7 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 SHARED = ROOT / "main/boards/assistantcore-common"
-TOUCH = ROOT / "main/boards/assistantcore-2.0-touch"
+TOUCH = ROOT / "main/boards/ostb-xiaozhi-3st"
 
 CHECK = r'''
 #include <cstdio>

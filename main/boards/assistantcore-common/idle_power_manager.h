@@ -18,10 +18,6 @@
 //                        CPU down-clocked to 40 MHz; Wi-Fi and the MQTT
 //                        session stay up, so waking takes no reconnect
 //
-// A board with a power latch passes power_off: it runs at the standby
-// deadline, after standby is in place. If the board is still running a second
-// later, USB is powering it, so it stays in standby and tries again later.
-//
 // Automatic light sleep stays off on purpose. PowerSaveTimer counts on an
 // esp_timer with skip_unhandled_events, which does not wake the chip out of
 // light sleep, so light sleep would stretch both deadlines. CPU frequency
@@ -34,16 +30,12 @@ public:
     struct Config {
         int screen_off_seconds = 60;
         int standby_seconds = 300;
-        std::function<void()> power_off;
         // Runs on the main task once a wake has turned the screen back on.
         std::function<void()> on_wake;
         // While true, standby waits: something (music) needs the full CPU and
         // the codec. The screen still turns off. Call KeepAwakeEnded() when it
         // turns false.
         std::function<bool()> keep_awake;
-        // While true, power_off waits: an alarm is set, and a board that is
-        // off cannot ring. The board still goes into standby.
-        std::function<bool()> hold_power;
     };
 
     explicit IdlePowerManager(Config config);
@@ -88,7 +80,6 @@ private:
     void EnterScreenOff(uint32_t generation);
     void TurnScreenOff();
     void EnterStandby(uint32_t generation);
-    void TryPowerOff(uint32_t generation);
     void ExitLowPower();
     void ArmRetry(int seconds, uint32_t generation);
     static void SetCpuStandby(bool standby);

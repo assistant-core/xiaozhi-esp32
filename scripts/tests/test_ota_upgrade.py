@@ -141,6 +141,10 @@ int main() {
     // Installed once, these are not offered again.
     image = Image("2.7.0");
     for (auto expected : {"2.7", "02.7.0", "2.6.9"}) CHECK(Upgrade(expected) && booted == 1);
+    // Our builds add a fourth number to upstream's version.
+    image = Image("2.6.0.2");
+    for (auto expected : {"2.6.0", "2.6.0.1", "2.6.0.2"}) CHECK(Upgrade(expected) && booted == 1);
+    for (auto expected : {"2.6.0.3", "2.6.0.10", "2.6.1", "2.6.1.1"}) CHECK(!Upgrade(expected) && begun == 0);
     // These are, or could never be updated.
     image = Image("2.7");
     CHECK(!Upgrade("2.7.0") && begun == 0);

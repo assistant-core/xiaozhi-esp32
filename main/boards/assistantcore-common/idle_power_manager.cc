@@ -20,9 +20,6 @@ constexpr int kStandbyCpuMinFreqMhz = 40;
 constexpr int kBacklightFadeMs = 550;
 // A declined standby (a sound still playing) is tried again this often.
 constexpr int kStandbyRetrySeconds = 1;
-// A board still running after power_off is on USB. Try again this often, so
-// it powers off soon after the cable comes out.
-constexpr int kPowerOffRetrySeconds = 60;
 
 }  // namespace
 
@@ -114,7 +111,6 @@ void IdlePowerManager::EnterStandby(uint32_t generation) {
         return;
     }
     if (standby_) {
-        TryPowerOff(generation);
         return;
     }
     auto& app = Application::GetInstance();
@@ -156,24 +152,6 @@ void IdlePowerManager::EnterStandby(uint32_t generation) {
         audio.EnableWakeWordDetection(false);
     }
     SetCpuStandby(true);
-    TryPowerOff(generation);
-}
-
-void IdlePowerManager::TryPowerOff(uint32_t generation) {
-    if (!config_.power_off) {
-        return;
-    }
-    if (config_.hold_power && config_.hold_power()) {
-        ArmRetry(kPowerOffRetrySeconds, generation);
-        return;
-    }
-    ESP_LOGI(TAG, "Idle: power off");
-    config_.power_off();
-    // Still running: USB powers the board.
-    if (generation == generation_.load()) {
-        ESP_LOGI(TAG, "Still powered (USB), staying in standby");
-        ArmRetry(kPowerOffRetrySeconds, generation);
-    }
 }
 
 void IdlePowerManager::ExitLowPower() {

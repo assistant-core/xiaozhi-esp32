@@ -972,13 +972,8 @@ elseif(CONFIG_BOARD_TYPE_LC_S3_WIFI_1_54TFT)
     set(BUILTIN_TEXT_FONT font_noto_sans_basic_20_4)
     set(BUILTIN_ICON_FONT font_material_symbols_20_4)
     set(DEFAULT_EMOJI_COLLECTION noto-color-emoji_64)
-elseif(CONFIG_BOARD_TYPE_ASSISTANTCORE_1_83_2MIC_WIFI)
-    set(BOARD_DIR "assistantcore-1.83-2mic")
-    set(BUILTIN_TEXT_FONT font_noto_sans_basic_20_4)
-    set(BUILTIN_ICON_FONT font_material_symbols_20_4)
-    set(DEFAULT_EMOJI_COLLECTION noto-color-emoji_64)
-elseif(CONFIG_BOARD_TYPE_ASSISTANTCORE_2_0_TOUCH_WIFI)
-    set(BOARD_DIR "assistantcore-2.0-touch")
+elseif(CONFIG_BOARD_TYPE_OSTB_XIAOZHI_3ST)
+    set(BOARD_DIR "ostb-xiaozhi-3st")
     set(BUILTIN_TEXT_FONT font_noto_sans_basic_20_4)
     set(BUILTIN_ICON_FONT font_material_symbols_20_4)
     set(DEFAULT_EMOJI_COLLECTION noto-color-emoji_64)
@@ -988,7 +983,8 @@ endif()
 # animated face and the Be Vietnam Pro text font, packed into assets.bin in
 # place of the Noto emoji and font. Copied from the platform's theme assets.
 set(ASSISTANTCORE_THEME_DIR "${CMAKE_CURRENT_SOURCE_DIR}/boards/assistantcore-common/theme")
-if(BOARD_DIR MATCHES "^assistantcore-" OR CONFIG_BOARD_TYPE_XINGZHI_CUBE_1_54TFT_WIFI)
+if(CONFIG_BOARD_TYPE_OSTB_XIAOZHI_3ST OR CONFIG_BOARD_TYPE_OSTB_2ST_WIFI_DOUBLE_MIC_EN
+   OR CONFIG_BOARD_TYPE_XINGZHI_CUBE_1_54TFT_WIFI)
     set(DEFAULT_EMOJI_COLLECTION_DIR "${ASSISTANTCORE_THEME_DIR}/emoji")
     set(DEFAULT_TEXT_FONT_FILE "${ASSISTANTCORE_THEME_DIR}/font_bevietnam_vn_20_4.bin")
 elseif(CONFIG_BOARD_TYPE_BREAD_COMPACT_WIFI)
@@ -1035,9 +1031,9 @@ file(GLOB BOARD_SOURCES
 )
 list(APPEND SOURCES ${BOARD_SOURCES})
 
-# Code shared by the Assistant Core boards: idle power policy, LCD power save,
-# weather and the media player.
-if(BOARD_DIR MATCHES "^assistantcore-")
+# Assistant Core code that a board opts into: idle power policy, LCD power save,
+# weather, alarms and the media player.
+if(CONFIG_BOARD_TYPE_OSTB_XIAOZHI_3ST)
     file(GLOB ASSISTANTCORE_COMMON_SOURCES
         ${CMAKE_CURRENT_SOURCE_DIR}/boards/assistantcore-common/*.cc
         ${CMAKE_CURRENT_SOURCE_DIR}/boards/assistantcore-common/*.c)

@@ -30,7 +30,7 @@
 #include <string>
 #include <string_view>
 
-#define TAG "AssistantCoreBoard"
+#define TAG "OstbXiaozhi3st"
 
 // NV3030B init sequence for the ostb-xiaozhi-3st panel, sent through the
 // nv3023 driver. Taken from TienHuyIoT/xiaozhi-esp32_vietnam (ostb-xiaozhi-3st),
@@ -155,7 +155,7 @@ public:
     }
 };
 
-class AssistantCoreBoard : public WifiBoard {
+class OstbXiaozhi3stBoard : public WifiBoard {
 private:
     static constexpr const char* kCannotPlay =
         std::string_view(Lang::CODE).starts_with("vi") ? "Không phát được: " : "Cannot play: ";
@@ -181,7 +181,6 @@ private:
         power_ = std::make_unique<IdlePowerManager>(IdlePowerManager::Config{
             .screen_off_seconds = 60,
             .standby_seconds = 5 * 60,
-            .power_off = nullptr,
             .on_wake = []() { WeatherService::GetInstance().Kick(); },
             .keep_awake = []() { return MediaPlayer::GetInstance().IsActive(); },
         });
@@ -276,7 +275,7 @@ private:
     // touch that woke the screen.
     static void touchpad_daemon(void *param) {
         vTaskDelay(pdMS_TO_TICKS(2000));
-        auto &board = (AssistantCoreBoard&)Board::GetInstance();
+        auto &board = (OstbXiaozhi3stBoard&)Board::GetInstance();
         auto &app = Application::GetInstance();
         auto touchpad = board.GetTouchpad();
         TouchGesture gesture;
@@ -506,7 +505,7 @@ private:
     }
 
 public:
-    AssistantCoreBoard() :
+    OstbXiaozhi3stBoard() :
         boot_button_(BOOT_BUTTON_GPIO),
         volume_up_button_(VOLUME_UP_BUTTON_GPIO),
         volume_down_button_(VOLUME_DOWN_BUTTON_GPIO) {
@@ -579,4 +578,4 @@ public:
     }
 };
 
-DECLARE_BOARD(AssistantCoreBoard);
+DECLARE_BOARD(OstbXiaozhi3stBoard);
