@@ -289,8 +289,8 @@ private:
 
     // A touch wakes the screen or silences an alarm. A double tap starts or
     // stops a chat. Holding the screen is push to talk: the assistant answers
-    // when it is let go. A swipe closes the message on the idle screen or turns
-    // its page. A single tap does nothing more, and neither does the touch that
+    // when it is let go. A swipe sideways closes the message on the idle screen
+    // or turns its page; up or down shows more of a page. A single tap does nothing more, and neither does the touch that
     // woke the screen.
     static void touchpad_daemon(void *param) {
         vTaskDelay(pdMS_TO_TICKS(2000));
@@ -346,6 +346,12 @@ private:
                     break;
                 case TouchGesture::Event::kSwipeRight:
                     app.Schedule([&board]() { board.display_->Swipe(-1); });
+                    break;
+                case TouchGesture::Event::kSwipeUp:
+                    app.Schedule([&board]() { board.display_->Scroll(1); });
+                    break;
+                case TouchGesture::Event::kSwipeDown:
+                    app.Schedule([&board]() { board.display_->Scroll(-1); });
                     break;
                 case TouchGesture::Event::kDoubleTap:
                     ESP_LOGI(TAG, "Double tap: toggle chat");

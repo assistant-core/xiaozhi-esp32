@@ -28,6 +28,12 @@ struct ClockPalette {
     uint32_t warm;  // under 34 °C, and a battery down to 20%
     uint32_t hot;   // from 34 °C, and a battery below 20%
     lv_opa_t icon_tint;  // how much of the digit color covers the weather icon
+    // The calendar. Small text: at least 4.5:1 against the background.
+    uint32_t today_box;
+    uint32_t today_text;
+    uint32_t lunar_key;  // the first and the 15th of a lunar month
+    uint32_t day_off;
+    uint32_t sunday;
 };
 
 constexpr ClockPalette kTokyoNight = {
@@ -43,21 +49,33 @@ constexpr ClockPalette kTokyoNight = {
     .warm = 0xFF9E64,         // orange
     .hot = 0xF7768E,          // red
     .icon_tint = LV_OPA_TRANSP,
+    .today_box = 0x7AA2F7,
+    .today_text = 0x1A1B26,
+    .lunar_key = 0xBB9AF7,
+    .day_off = 0xFF9E64,
+    .sunday = 0xF7768E,
 };
 
+// The orange and the muted text are darker than in Tokyo Night Day, where they
+// reach only 3.7:1 against the background.
 constexpr ClockPalette kTokyoDay = {
     .background = 0xE1E2E7,
     .hour_card = 0x2E7DE9,
     .minute_card = 0x9854F1,
     .digit = 0xFFFFFF,
-    .colon = 0xB15C00,
+    .colon = 0x965000,
     .text = 0x3760BF,
-    .muted = 0x68709A,  // dark5
+    .muted = 0x5A628C,
     .cold = 0x007197,
     .mild = 0x587539,
-    .warm = 0xB15C00,
+    .warm = 0x965000,
     .hot = 0xF52A65,
     .icon_tint = LV_OPA_TRANSP,
+    .today_box = 0x2570D4,
+    .today_text = 0xFFFFFF,
+    .lunar_key = 0x7847BD,
+    .day_off = 0x965000,
+    .sunday = 0xC02050,
 };
 
 constexpr ClockPalette kNight = {
@@ -73,6 +91,11 @@ constexpr ClockPalette kNight = {
     .warm = 0xE0512F,
     .hot = 0xFF3B1F,
     .icon_tint = LV_OPA_70,
+    .today_box = 0xE0512F,
+    .today_text = 0x000000,
+    .lunar_key = 0xE0512F,
+    .day_off = 0xFF3B1F,
+    .sunday = 0xE0512F,
 };
 
 inline bool IsNight(const struct tm& tm) { return tm.tm_hour >= 22 || tm.tm_hour < 6; }

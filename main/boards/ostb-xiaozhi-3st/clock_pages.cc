@@ -8,6 +8,7 @@
 #include <esp_timer.h>
 
 #include <algorithm>
+#include <chrono>
 #include <ctime>
 #include <string_view>
 
@@ -373,5 +374,220 @@ void CalendarPage::Refresh() {
                                                    : std::to_string(occasion.days_left) +
                                                          (kVietnamese ? " ngày" : " days"));
         SetTextColor(line.left, occasion.day_off ? palette_->colon : palette_->muted);
+    }
+}
+
+// Days off
+
+namespace {
+
+std::chrono::year_month_day ToDate(int64_t day) {
+    using namespace std::chrono;
+    return sys_days{days{static_cast<int>(day)}};
+}
+
+int Weekday(int64_t day) {  // 0 is Sunday
+    using namespace std::chrono;
+    return static_cast<int>(weekday{sys_days{days{static_cast<int>(day)}}}.c_encoding());
+}
+
+std::string DateText(int64_t day) {
+    const auto date = ToDate(day);
+    const std::string day_text = std::to_string(static_cast<unsigned>(date.day()));
+    const std::string month_text = std::to_string(static_cast<unsigned>(date.month()));
+    return kVietnamese ? day_text + "/" + month_text : month_text + "/" + day_text;
+}
+
+}  // namespace
+
+void DaysOffPage::Build(LvglTheme* theme, int, int) {
+    title_ = CreateLabel(box_);
+    lv_label_set_text(title_, kVietnamese ? "Nghỉ lễ (lịch công chức)" : "Public holidays");
+    for (auto& row : rows_) {
+        row.box = CreateRow(box_, 4);
+        lv_obj_set_width(row.box, LV_PCT(90));
+        row.name =
+            CreateGrowingLabel(row.box, lv_font_get_line_height(theme->text_font()->font()));
+        row.dates = CreateLabel(row.box, &lv_font_montserrat_14);
+    }
+}
+
+void DaysOffPage::SetPalette(const ClockPalette& palette) {
+    ClockPage::SetPalette(palette);
+    SetTextColor(title_, palette.muted);
+    for (size_t i = 0; i < std::size(rows_); i++) {
+        SetTextColor(rows_[i].name, i == 0 ? palette.day_off : palette.text);
+        SetTextColor(rows_[i].dates, i == 0 ? palette.day_off : palette.muted);
+    }
+}
+
+void DaysOffPage::Refresh() {
+    const int64_t today = time(nullptr) / kDay;  // the clock holds local time
+    if (today == day_) {
+        return;
+    }
+    day_ = today;
+    const auto breaks = NextBreaks(today, kVietnamese);
+    for (size_t i = 0; i < std::size(rows_); i++) {
+        auto& row = rows_[i];
+        SetHidden(row.box, i >= breaks.size());
+        if (i >= breaks.size()) {
+            continue;
+        }
+        const auto& next = breaks[i];
+        SetText(row.name, next.name);
+        SetText(row.dates, next.first == next.last
+                               ? std::string(ShortDay(Weekday(next.first))) + "  " +
+                                     DateText(next.first)
+                               : DateText(next.first) + " - " + DateText(next.last));
+    }
+}
+
+// Month
+
+namespace {
+
+constexpr int kColumns = 7;
+constexpr int kColumnWidth = 40;
+constexpr int kWeekdayHeight = 17;
+constexpr int kMaxRowHeight = 36;
+constexpr int kFirstYear = 2025;  // the lunar table has all of these years
+constexpr int kLastYear = 2099;
+
+// Where the digits of a font are in its line: the rest is room for accents.
+struct Digits {
+    int top;
+    int height;
+};
+
+Digits DigitsOf(const lv_font_t* font) {
+    lv_font_glyph_dsc_t glyph;
+    lv_font_get_glyph_dsc(font, &glyph, '8', 0);
+    return {font->line_height - font->base_line - glyph.box_h - glyph.ofs_y, glyph.box_h};
+}
+
+// Draws text in the middle of a column, its digits starting at y. The text has
+// to outlive the drawing.
+void DrawText(lv_layer_t* layer, const char* text, const lv_font_t* font, uint32_t color, int x,
+              int y) {
+    lv_draw_label_dsc_t dsc;
+    lv_draw_label_dsc_init(&dsc);
+    dsc.font = font;
+    dsc.color = lv_color_hex(color);
+    dsc.text = text;
+    dsc.align = LV_TEXT_ALIGN_CENTER;
+    const int top = y - DigitsOf(font).top;
+    // Wider than the column: "29/12" may stick out a little.
+    const lv_area_t area = {x - 10, top, x + kColumnWidth + 9, top + font->line_height - 1};
+    lv_draw_label(layer, &dsc, &area);
+}
+
+}  // namespace
+
+void MonthPage::Build(LvglTheme*, int, int height) {
+    title_ = CreateLabel(box_);
+    grid_ = CreateBox(box_);
+    lv_obj_set_size(grid_, kColumns * kColumnWidth, height * 82 / 100);
+    lv_obj_add_event_cb(
+        grid_,
+        [](lv_event_t* event) {
+            static_cast<const MonthPage*>(lv_event_get_user_data(event))
+                ->Draw(lv_event_get_layer(event));
+        },
+        LV_EVENT_DRAW_MAIN, this);
+}
+
+void MonthPage::SetPalette(const ClockPalette& palette) {
+    ClockPage::SetPalette(palette);
+    shown_first_ = -1;  // the cells have their colors by what they show
+}
+
+void MonthPage::Turn(int months) { offset_ += months; }
+
+void MonthPage::Refresh() {
+    using namespace std::chrono;
+    const int64_t today = time(nullptr) / kDay;  // the clock holds local time
+    const auto date = ToDate(today);
+    const year_month current{date.year(), date.month()};
+    const year_month oldest{year{kFirstYear}, January};
+    const year_month newest{year{kLastYear}, December};
+    const year_month shown = std::clamp(current + months{offset_}, oldest, newest);
+    offset_ = static_cast<int>((shown - current).count());
+    const int64_t first = sys_days{shown / 1}.time_since_epoch().count();
+    if (first == shown_first_ && today == shown_today_) {
+        return;
+    }
+    shown_first_ = first;
+    shown_today_ = today;
+
+    const int month = static_cast<int>(static_cast<unsigned>(shown.month()));
+    const std::string year_text = std::to_string(static_cast<int>(shown.year()));
+    SetText(title_, kVietnamese ? "Tháng " + std::to_string(month) + ", " + year_text
+                                : kMonthsEn[month - 1] + (" " + year_text));
+    days_ = static_cast<int>(static_cast<unsigned>((shown / last).day()));
+    lead_ = (Weekday(first) + 6) % 7;
+    today_ = today >= first && today < first + days_ ? static_cast<int>(today - first) : -1;
+    for (int i = 0; i < days_; i++) {
+        auto& cell = cells_[i];
+        const int64_t day = first + i;
+        const auto lunar = ToLunarDate(day);
+        cell.solar = std::to_string(i + 1);
+        cell.lunar = lunar ? std::to_string(lunar->day) : "";
+        // The lunar month is named where it starts, and on the 1st.
+        if (lunar && (lunar->day == 1 || i == 0)) {
+            cell.lunar += "/" + std::to_string(lunar->month);
+            if (lunar->leap) {
+                cell.lunar += kVietnamese ? "n" : "+";
+            }
+        }
+        const bool key = lunar && (lunar->day == 1 || lunar->day == 15);
+        cell.solar_color = i == today_        ? palette_->today_text
+                           : IsDayOff(day)    ? palette_->day_off
+                           : Weekday(day) == 0 ? palette_->sunday
+                                              : palette_->text;
+        cell.lunar_color = i == today_ ? palette_->today_text
+                           : key       ? palette_->lunar_key
+                                       : palette_->muted;
+    }
+    lv_obj_invalidate(grid_);
+}
+
+// Runs in LVGL's refresh, with the display lock held like all else here.
+void MonthPage::Draw(lv_layer_t* layer) const {
+    lv_area_t area;
+    lv_obj_get_coords(grid_, &area);
+    for (int i = 0; i < kColumns; i++) {
+        const int weekday = (i + 1) % 7;
+        DrawText(layer, ShortDay(weekday), &lv_font_montserrat_14,
+                 weekday == 0 ? palette_->sunday : palette_->muted, area.x1 + i * kColumnWidth,
+                 area.y1 + 1);
+    }
+    const int rows = (lead_ + days_ + kColumns - 1) / kColumns;
+    const int room = static_cast<int>(lv_area_get_height(&area)) - kWeekdayHeight;
+    const int row_height = std::min(kMaxRowHeight, room / rows);
+    // Six rows need smaller days: about one month in five.
+    // The text font is looked up each time: the one from the assets replaces the
+    // built-in one after Build(), and the old one is freed.
+    const lv_font_t* solar_font =
+        rows > 5 ? &lv_font_montserrat_16 : lv_obj_get_style_text_font(grid_, LV_PART_MAIN);
+    const int solar_height = DigitsOf(solar_font).height;
+    const int gap = rows > 5 ? 3 : 4;
+    const int margin =
+        (row_height - solar_height - gap - DigitsOf(&lv_font_montserrat_14).height) / 2;
+    for (int i = 0; i < days_; i++) {
+        const auto& cell = cells_[i];
+        const int x = area.x1 + (lead_ + i) % kColumns * kColumnWidth;
+        const int y = area.y1 + kWeekdayHeight + (lead_ + i) / kColumns * row_height;
+        if (i == today_) {
+            lv_draw_rect_dsc_t box;
+            lv_draw_rect_dsc_init(&box);
+            box.bg_color = lv_color_hex(palette_->today_box);
+            box.radius = 6;
+            const lv_area_t box_area = {x + 1, y, x + kColumnWidth - 2, y + row_height - 2};
+            lv_draw_rect(layer, &box, &box_area);
+        }
+        DrawText(layer, cell.solar.c_str(), solar_font, cell.solar_color, x, y + margin);
+        DrawText(layer, cell.lunar.c_str(), &lv_font_montserrat_14, cell.lunar_color, x,
+                 y + margin + solar_height + gap);
     }
 }

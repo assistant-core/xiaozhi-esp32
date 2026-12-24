@@ -1,7 +1,9 @@
 #include "lunar_calendar.h"
 
+#include <algorithm>
 #include <chrono>
 #include <iterator>
+#include <string_view>
 
 namespace {
 
@@ -15,10 +17,11 @@ struct FixedDay {
     bool day_off = false;
 };
 
-// Days off are those of the Labour Code from 2027 on. The days before or after
-// Tet and National Day that the government picks each year are not listed. The others are days that Vietnam as a whole marks: no days of single
-// provinces or trades, and few of the many international ones. The names are
-// short: a line of the screen has room for 187 px beside the days left.
+// Days off are those of the Labour Code from 2027 on; the days around them are
+// in kExtraDaysOff. The others are days that Vietnam as a whole marks: no days
+// of single provinces or trades, and few of the many international ones. The
+// names are short: a line of the screen has room for 187 px beside the days
+// left.
 constexpr FixedDay kSolarDays[] = {
     {1, 1, "Tết Dương lịch", "New Year's Day", true},
     {1, 9, "Ngày Sinh viên", "Students' Day"},
@@ -84,6 +87,24 @@ constexpr FixedDay kLunarDays[] = {
     {12, 23, "Ông Công Ông Táo", "Kitchen Gods' Day"},
 };
 
+// The days off around the holidays, for civil servants, with the weekends in
+// between. Employers may pick others. Add each year once it is announced, in
+// about October of the year before.
+struct ExtraDaysOff {
+    int year;
+    int month;
+    int first;
+    int last;
+};
+constexpr ExtraDaysOff kExtraDaysOff[] = {
+    // Announced by the Ministry of Home Affairs on 2026-10-10.
+    {2027, 2, 4, 5},
+    {2027, 2, 9, 10},
+    {2027, 9, 3, 5},
+    // Not announced: 1 May is a Saturday, so the Labour Code gives the Monday.
+    {2027, 5, 2, 3},
+};
+
 constexpr const char* kStems[] = {"Giáp", "Ất",   "Bính", "Đinh", "Mậu",
                                   "Kỷ",   "Canh", "Tân",  "Nhâm", "Quý"};
 constexpr const char* kBranches[] = {"Tý",  "Sửu", "Dần",  "Mão", "Thìn", "Tỵ",
@@ -101,6 +122,40 @@ int64_t TetDay(size_t index) {
            (kLunarYears[index] >> 17 & 0x3F);
 }
 
+std::chrono::year_month_day ToDate(int64_t day) {
+    using namespace std::chrono;
+    return sys_days{days{static_cast<int>(day)}};
+}
+
+bool HasSchedule(int year) {
+    return std::ranges::any_of(kExtraDaysOff,
+                               [year](const auto& extra) { return extra.year == year; });
+}
+
+bool IsTet(int64_t day) {
+    const auto lunar = ToLunarDate(day);
+    return lunar && !lunar->leap && lunar->month == 1 && lunar->day <= 3;
+}
+
+// The holiday whose break the day belongs to: Tet has three days, and 30 April
+// and 1 May make one break. Null if the day itself is no public holiday.
+const char* HolidayOn(int64_t day, bool vietnamese) {
+    using namespace std::chrono;
+    const auto occasions = OccasionsOn(day, vietnamese);
+    if (occasions.empty() || !occasions[0].day_off) {
+        return nullptr;
+    }
+    const auto date = ToDate(day);
+    const month_day solar{date.month(), date.day()};
+    if (solar == April / 30 || solar == May / 1) {
+        return vietnamese ? "Lễ 30/4 và 1/5" : "30 Apr and 1 May";
+    }
+    if (IsTet(day)) {
+        return vietnamese ? "Tết Nguyên Đán" : "Lunar New Year";
+    }
+    return occasions[0].name;
+}
+
 std::string Name(int stem, int branch) {
     return std::string(kStems[stem]) + " " + kBranches[branch];
 }
@@ -109,7 +164,7 @@ std::string Name(int stem, int branch) {
 
 std::optional<LunarDate> ToLunarDate(int64_t day) {
     using namespace std::chrono;
-    const year_month_day date{sys_days{days{static_cast<int>(day)}}};
+    const auto date = ToDate(day);
     int index = static_cast<int>(date.year()) - kFirstLunarYear;
     if (index >= 0 && index < static_cast<int>(std::size(kLunarYears)) && day < TetDay(index)) {
         --index;  // January and February before Tet
@@ -147,8 +202,7 @@ std::string LunarDayName(int64_t day) {
 
 std::vector<Occasion> OccasionsOn(int64_t day, bool vietnamese) {
     using namespace std::chrono;
-    const sys_days point{days{static_cast<int>(day)}};
-    const year_month_day date{point};
+    const auto date = ToDate(day);
     const int year = static_cast<int>(date.year());
     const int month = static_cast<int>(static_cast<unsigned>(date.month()));
     const int day_of_month = static_cast<int>(static_cast<unsigned>(date.day()));
@@ -179,7 +233,7 @@ std::vector<Occasion> OccasionsOn(int64_t day, bool vietnamese) {
             add(fixed.vi, fixed.en, fixed.day_off);
         }
     }
-    if (weekday{point} == Sunday) {
+    if (weekday{sys_days{date}} == Sunday) {
         const int week = (day_of_month + 6) / 7;
         if (month == 5 && week == 2) {
             add("Ngày của Mẹ", "Mother's Day");
@@ -201,4 +255,48 @@ std::vector<Occasion> NextOccasions(int64_t day, bool vietnamese) {
         }
     }
     return next;
+}
+
+bool IsDayOff(int64_t day) {
+    const auto date = ToDate(day);
+    const int year = static_cast<int>(date.year());
+    const int month = static_cast<int>(static_cast<unsigned>(date.month()));
+    const int day_of_month = static_cast<int>(static_cast<unsigned>(date.day()));
+    return HolidayOn(day, false) != nullptr ||
+           std::ranges::any_of(kExtraDaysOff, [&](const auto& extra) {
+               return extra.year == year && extra.month == month && extra.first <= day_of_month &&
+                      day_of_month <= extra.last;
+           });
+}
+
+std::vector<Break> NextBreaks(int64_t day, bool vietnamese) {
+    constexpr int kLongest = 14;  // more than any break: none is seen cut off
+    std::vector<Break> breaks;
+    for (int64_t d = day - kLongest; d <= day + 365 + kLongest; d++) {
+        if (!IsDayOff(d)) {
+            continue;
+        }
+        const char* holiday = HolidayOn(d, vietnamese);
+        Break* open = !breaks.empty() && breaks.back().last == d - 1 ? &breaks.back() : nullptr;
+        if (open == nullptr || (open->name != nullptr && holiday != nullptr &&
+                                std::string_view(open->name) != holiday)) {
+            breaks.push_back({holiday, d, d});
+            continue;
+        }
+        open->last = d;
+        if (open->name == nullptr) {
+            open->name = holiday;
+        }
+    }
+    std::erase_if(breaks, [day](const Break& b) {
+        return b.name == nullptr || b.last < day || b.first > day + 365;
+    });
+    for (auto& b : breaks) {
+        // Tet is always longer than its three days, but not yet known how.
+        const int year = static_cast<int>(ToDate(b.first).year());
+        if (b.first > day && IsTet(b.first) && !HasSchedule(year)) {
+            b.last = b.first;
+        }
+    }
+    return breaks;
 }

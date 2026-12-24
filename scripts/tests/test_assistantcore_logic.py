@@ -107,6 +107,8 @@ int main() {
             switch (g.Update(true, (start + t) * ms, 150 + dx * t / ms_long, 120 + dy * t / ms_long)) {
                 case E::kSwipeLeft: events += 'L'; break;
                 case E::kSwipeRight: events += 'R'; break;
+                case E::kSwipeUp: events += 'U'; break;
+                case E::kSwipeDown: events += 'V'; break;
                 case E::kHoldStart: events += 'H'; break;
                 case E::kNone: break;
                 default: events += '?';
@@ -132,11 +134,18 @@ int main() {
     {   // A slow swipe does not open the microphone
         TouchGesture g;
         CHECK(drag(g, 0, 1000, -120, 0) == "L");
-        // Up, down, slanted or too short: nothing, and never a tap or a hold.
-        CHECK(drag(g, 2000, 100, 0, 100) == "");
-        CHECK(drag(g, 2200, 100, 60, 90) == "");
+        // Slanted or too short: nothing, and never a tap or a hold.
+        CHECK(drag(g, 2000, 100, 60, 70) == "");
+        CHECK(drag(g, 2200, 100, -70, 60) == "");
         CHECK(drag(g, 2400, 100, 30, 0) == "");
-        CHECK(drag(g, 2600, 700, 0, -60) == "");
+        CHECK(drag(g, 2600, 700, 0, -30) == "");
+    }
+    {   // Up and down, fast and slow
+        TouchGesture g;
+        CHECK(drag(g, 0, 100, 10, -100) == "U");
+        CHECK(drag(g, 200, 100, -40, 100) == "V");
+        CHECK(drag(g, 400, 1000, 0, -90) == "U");
+        CHECK(drag(g, 2000, 60, 0, 3) == "");
     }
     {   // A hold that wanders is a hold, also when it moves far once it talks
         TouchGesture g;
@@ -350,6 +359,36 @@ int main() {
     CHECK(next(2027, 4, 5) == "Tết Thanh Minh 0; Giỗ Tổ Hùng Vương* 11; ");
     CHECK(next(2024, 4, 4) == "Tết Thanh Minh 0; Giỗ Tổ Hùng Vương* 14; ");
     CHECK(OccasionsOn(Day(2020, 4, 4), true).empty());
+    // Breaks: the holidays with the days off around them.
+    auto date = [](int64_t day) {
+        const std::chrono::year_month_day d{std::chrono::sys_days{std::chrono::days{(int)day}}};
+        return std::to_string((unsigned)d.day()) + "/" + std::to_string((unsigned)d.month());
+    };
+    auto breaks = [&](int year, unsigned month, unsigned day) {
+        std::string text;
+        for (const auto& b : NextBreaks(Day(year, month, day), true)) {
+            text += b.name + (" " + date(b.first)) + (b.last > b.first ? "-" + date(b.last) : "") + "; ";
+        }
+        return text;
+    };
+    const std::string rest = "Giỗ Tổ Hùng Vương 16/4; Lễ 30/4 và 1/5 30/4-3/5; Thương binh Liệt sĩ 27/7; "
+                             "Quốc khánh 2/9-5/9; Văn hóa Việt Nam 24/11; ";
+    CHECK(breaks(2026, 12, 24) == "Tết Dương lịch 1/1; Tết Nguyên Đán 4/2-10/2; " + rest);
+    // On its last day a break is still listed, whole; a day later it is gone.
+    CHECK(breaks(2027, 2, 10).starts_with("Tết Nguyên Đán 4/2-10/2; Giỗ Tổ"));
+    CHECK(breaks(2027, 2, 11) == rest + "Tết Dương lịch 1/1; Tết Nguyên Đán 26/1; ");
+    // Without a schedule Tet is only its first day, until it comes.
+    CHECK(breaks(2028, 1, 27).starts_with("Tết Nguyên Đán 26/1-28/1; "));
+    CHECK(!IsDayOff(Day(2027, 2, 3)) && IsDayOff(Day(2027, 2, 4)) && IsDayOff(Day(2027, 2, 6)));
+    CHECK(IsDayOff(Day(2027, 2, 10)) && !IsDayOff(Day(2027, 2, 11)) && !IsDayOff(Day(2027, 1, 30)));
+    for (int64_t day = Day(2025, 1, 1); day <= Day(2097, 12, 31); day += 29) {
+        const auto list = NextBreaks(day, true);
+        CHECK(list.size() >= 6);
+        for (size_t i = 0; i < list.size(); i++) {
+            CHECK(list[i].last >= day && list[i].last - list[i].first <= 7);
+            CHECK(i == 0 || list[i].first > list[i - 1].last);
+        }
+    }
     // Every year has each of them once, and a holiday of a leap month is not kept twice.
     for (int year = 2025; year <= 2099; year++) {
         std::map<std::string, int> count;

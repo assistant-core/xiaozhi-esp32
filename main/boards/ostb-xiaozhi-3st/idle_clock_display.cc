@@ -229,11 +229,10 @@ void IdleClockDisplay::ApplyClockTheme(Theme* theme) {
         lv_obj_set_style_bg_color(media_bars_[i], color, 0);
     }
 
-    for (int i = kFirstPage; i <= kLastPage; i++) {
-        if (auto page = PageAt(i)) {
-            page->SetPalette(palette);
-        }
+    for (auto page : pages_) {
+        page->SetPalette(palette);
     }
+    lv_obj_set_style_text_color(scroll_hint_, lv_color_hex(palette.muted), 0);
     dot_colors_ = {lv_color_hex(palette.colon),
                    lv_color_mix(lv_color_hex(palette.muted), lv_color_hex(palette.background),
                                 LV_OPA_40)};
@@ -403,7 +402,7 @@ void IdleClockDisplay::RefreshIdleClock(bool force) {
     // A conversation or an alarm ends at the clock. A notification, such as the
     // volume, comes back to the page.
     if (!free || esp_timer_get_time() >= page_until_us_.load()) {
-        page_ = kHomePage;
+        GoToPage(kHomePage);
     }
     // While music plays, the player screen takes the clock's place.
     const bool media = visible && page_ == kHomePage && MediaPlayer::GetInstance().IsActive();
@@ -486,10 +485,8 @@ void IdleClockDisplay::RefreshIdleClock(bool force) {
 
 void IdleClockDisplay::SetupPages() {
     auto theme = static_cast<LvglTheme*>(current_theme_);
-    for (int i = kFirstPage; i <= kLastPage; i++) {
-        if (auto page = PageAt(i)) {
-            page->Create(lv_screen_active(), theme, width_, height_);
-        }
+    for (auto page : pages_) {
+        page->Create(lv_screen_active(), theme, width_, height_);
     }
     // One dot per page, over whichever page shows.
     dots_box_ = CreateRow(lv_screen_active(), 6);
@@ -501,6 +498,10 @@ void IdleClockDisplay::SetupPages() {
     }
     lv_obj_align(dots_box_, LV_ALIGN_BOTTOM_MID, 0, -4);
     lv_obj_add_flag(dots_box_, LV_OBJ_FLAG_HIDDEN);
+    scroll_hint_ = lv_label_create(lv_screen_active());
+    lv_obj_set_style_text_font(scroll_hint_, &lv_font_montserrat_14, 0);
+    lv_label_set_text(scroll_hint_, "");
+    lv_obj_add_flag(scroll_hint_, LV_OBJ_FLAG_HIDDEN);
 }
 
 ClockPage* IdleClockDisplay::PageAt(int index) {
@@ -509,16 +510,37 @@ ClockPage* IdleClockDisplay::PageAt(int index) {
         return &alarm_page_;
     case 1:
         return &weather_page_;
-    case 2:
-        return &calendar_page_;
+    case kCalendarPage:
+        return days_off_open_ ? static_cast<ClockPage*>(&days_off_page_) : &calendar_page_;
+    case kMonthPage:
+        return &month_page_;
     default:
         return nullptr;  // the clock, or the player
+    }
+}
+
+// Display lock held. A page is left as it opens: today, this month.
+void IdleClockDisplay::GoToPage(int index) {
+    if (index != page_) {
+        page_ = index;
+        days_off_open_ = false;
+        month_page_.ShowThisMonth();
     }
 }
 
 // Display lock held.
 void IdleClockDisplay::ShowDots(bool show) {
     SetHidden(dots_box_, !show);
+    const char* hint = page_ == kMonthPage        ? LV_SYMBOL_UP " " LV_SYMBOL_DOWN
+                       : page_ != kCalendarPage   ? ""
+                       : days_off_open_           ? LV_SYMBOL_UP
+                                                  : LV_SYMBOL_DOWN;
+    SetHidden(scroll_hint_, !show || hint[0] == '\0');
+    if (std::string_view(lv_label_get_text(scroll_hint_)) != hint) {
+        lv_label_set_text(scroll_hint_, hint);
+        // One up: past the bottom edge it would give the screen a scrollbar.
+        lv_obj_align_to(scroll_hint_, dots_box_, LV_ALIGN_OUT_RIGHT_MID, 10, -1);
+    }
     if (!show || dots_page_ == page_) {
         return;
     }
@@ -545,11 +567,23 @@ void IdleClockDisplay::Swipe(int step) {
         return;
     }
     KeepPage();
-    const int page = std::clamp(page_ + step, kFirstPage, kLastPage);
-    if (page != page_) {
-        page_ = page;
-        RefreshIdleClock();
+    GoToPage(std::clamp(page_ + step, kFirstPage, kLastPage));
+    RefreshIdleClock();
+}
+
+void IdleClockDisplay::Scroll(int step) {
+    DisplayLockGuard lock(this);
+    if (!clock_visible_) {
+        return;
     }
+    KeepPage();
+    if (page_ == kCalendarPage) {
+        days_off_open_ = step > 0;
+    } else if (page_ == kMonthPage) {
+        month_page_.Turn(step);
+        month_page_.Refresh();
+    }
+    RefreshIdleClock();
 }
 
 // The player screen: what plays, how long, a spectrum, and the lyrics when

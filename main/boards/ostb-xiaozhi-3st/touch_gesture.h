@@ -5,7 +5,7 @@
 #include <cstdlib>
 
 // Turns the polled touch state into gestures: a double tap, a hold that starts
-// and ends, and a swipe to the left or right. A touch that only woke the
+// and ends, and a swipe in one of four directions. A touch that only woke the
 // screen or silenced an alarm is none of them. A finger that moves is not
 // tapping or holding: two quick swipes are no double tap, and a slow swipe does
 // not open the microphone. Once a hold has started, moving does not end it.
@@ -17,9 +17,19 @@ public:
     // A release the controller never reports must not keep the microphone open.
     static constexpr int64_t kHoldMaxUs = 60 * 1000 * 1000;
     static constexpr int kMovedPx = 20;  // a resting finger wanders less
-    static constexpr int kSwipePx = 45;  // of a 296 px wide screen
+    static constexpr int kSwipePx = 45;  // of a 296 x 240 px screen
 
-    enum class Event { kNone, kPress, kDoubleTap, kHoldStart, kHoldEnd, kSwipeLeft, kSwipeRight };
+    enum class Event {
+        kNone,
+        kPress,
+        kDoubleTap,
+        kHoldStart,
+        kHoldEnd,
+        kSwipeLeft,
+        kSwipeRight,
+        kSwipeUp,
+        kSwipeDown,
+    };
 
     // Call on every poll; x and y count only while touched. After kPress, call
     // IgnorePress() if the touch was used up by waking the device.
@@ -46,10 +56,14 @@ public:
             if (std::abs(dx) >= kMovedPx || std::abs(dy) >= kMovedPx) {
                 moved_ = true;
             }
-            // Clearly sideways: at least 1.5 times as far as up or down.
+            // Clearly one way: at least 1.5 times as far as the other.
             if (std::abs(dx) >= kSwipePx && 2 * std::abs(dx) >= 3 * std::abs(dy)) {
                 ignored_ = true;  // one swipe per touch
                 return dx < 0 ? Event::kSwipeLeft : Event::kSwipeRight;
+            }
+            if (std::abs(dy) >= kSwipePx && 2 * std::abs(dy) >= 3 * std::abs(dx)) {
+                ignored_ = true;
+                return dy < 0 ? Event::kSwipeUp : Event::kSwipeDown;
             }
             if (!moved_ && now_us - press_us_ >= kHoldUs) {
                 holding_ = true;

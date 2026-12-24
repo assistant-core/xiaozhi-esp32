@@ -17,10 +17,11 @@
 // spectrum and the lyrics.
 //
 // A swipe closes a message that covers the clock. Otherwise swipes turn pages
-// beside the clock: timers and alarms to its left, the weather and then the
-// calendar to its right. They only show things. The clock comes back 30 s after
-// the last touch, after a conversation or an alarm, and when the screen turns
-// off.
+// beside the clock: timers and alarms to its left, the weather, today's date and
+// the month to its right. Up and down show more of the same: the days off
+// under today, other months under this one. The pages only show things. The
+// clock comes back 30 s after the last touch, after a conversation or an alarm,
+// and when the screen turns off.
 class IdleClockDisplay : public AssistantCoreLcdDisplay {
 public:
     using AssistantCoreLcdDisplay::AssistantCoreLcdDisplay;
@@ -43,6 +44,9 @@ public:
     // Closes the message on the idle screen, or else goes step pages to the
     // right, or to the left if negative. The main task.
     void Swipe(int step);
+    // Goes down to what comes later on a page that has more, or up if step is
+    // negative. The main task.
+    void Scroll(int step);
     // A touch: the page stays for another 30 s. Any task.
     void KeepPage();
 
@@ -87,7 +91,9 @@ private:
 
     static constexpr int kFirstPage = -1;
     static constexpr int kHomePage = 0;
-    static constexpr int kLastPage = 2;
+    static constexpr int kCalendarPage = 2;
+    static constexpr int kMonthPage = 3;
+    static constexpr int kLastPage = kMonthPage;
     static constexpr int kPageCount = kLastPage - kFirstPage + 1;
     static constexpr int kNoPage = kLastPage + 1;
     static constexpr int kDotSize = 5;
@@ -95,13 +101,19 @@ private:
     AlarmPage alarm_page_;
     WeatherPage weather_page_;
     CalendarPage calendar_page_;
+    DaysOffPage days_off_page_;
+    MonthPage month_page_;
+    const std::array<ClockPage*, 5> pages_ = {&alarm_page_, &weather_page_, &calendar_page_,
+                                              &days_off_page_, &month_page_};
     ClockPage* shown_page_ = nullptr;
     int page_ = kHomePage;
+    bool days_off_open_ = false;  // in place of the calendar page
     std::atomic<int64_t> page_until_us_{0};
     lv_obj_t* dots_box_ = nullptr;
     lv_obj_t* dots_[kPageCount] = {};
     std::array<lv_color_t, 2> dot_colors_ = {};  // this page, the others
     int dots_page_ = kNoPage;                    // the page the dots show
+    lv_obj_t* scroll_hint_ = nullptr;            // arrows: where there is more
 
     static constexpr int kMediaBars = 16;
     lv_obj_t* media_box_ = nullptr;
@@ -126,6 +138,7 @@ private:
     void RefreshClockHeader();
     void SetupPages();
     ClockPage* PageAt(int index);
+    void GoToPage(int index);
     void ShowDots(bool show);
     void SetupMediaUI();
     void ShowMedia(bool show);
