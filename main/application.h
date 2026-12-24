@@ -120,6 +120,15 @@ public:
                (state == kDeviceStateSpeaking && listening_mode_ == kListeningModeManualStop);
     }
 
+    // The server asks for a conversation. Only when nothing else is going on:
+    // unlike the wake word, it ends no reply and closes no call. False: refused.
+    // Main task only. The channel opens after the caller has answered.
+    bool StartConversation();
+    // Asked by StartConversation(). Without one it may always go ahead. Set it before Run().
+    void SetStartConversationGuard(std::function<bool()> guard) {
+        start_conversation_guard_ = std::move(guard);
+    }
+
     void Reboot();
     void WakeWordInvoke(const std::string& wake_word);
     // quiet: no sounds, for an update nobody asked for. The restart after it is quiet too.
@@ -194,6 +203,7 @@ private:
     bool background_check_running_ = false;
     std::string failed_update_;  // a version that did not install since boot
     std::function<bool()> background_update_guard_;
+    std::function<bool()> start_conversation_guard_;
     void MaybeCheckInBackground();
     void InstallBackgroundUpdate(const std::string& url, const std::string& version);
 

@@ -1,6 +1,6 @@
 # Asynchronous Voice Notifications
 
-The `notify` message lets the cloud play a one-way voice notification while a device is idle. It does not open a conversation audio channel and never enables microphone uplink. Starting a conversation still requires an explicit wake action from the user.
+The `notify` message lets the cloud play a one-way voice notification while a device is idle. It does not open a conversation audio channel and never enables microphone uplink. To let the user answer, the server calls the `self.conversation.start` tool instead ([MCP usage](mcp-usage.md)); it opens the microphone, so use it only where the user asked for that.
 
 ## Message format
 

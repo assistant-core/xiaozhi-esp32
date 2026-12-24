@@ -1576,6 +1576,28 @@ bool Application::UpgradeFirmware(const std::string& url, const std::string& ver
     }
 }
 
+bool Application::StartConversation() {
+    if (!protocol_ || GetDeviceState() != kDeviceStateIdle ||
+        (start_conversation_guard_ && !start_conversation_guard_())) {
+        return false;
+    }
+    if (!SetDeviceState(kDeviceStateConnecting)) {
+        return false;
+    }
+    // Opening the channel blocks this task for about a second, so it goes behind
+    // the caller's answer, which is queued on this task as well.
+    Schedule([this]() {
+        Schedule([this]() {
+            ContinueOpenAudioChannel(GetDefaultListeningMode());
+            if (GetDeviceState() == kDeviceStateListening) {
+                // Nobody pressed or said anything: say that the microphone is on.
+                play_popup_on_listening_ = true;
+            }
+        });
+    });
+    return true;
+}
+
 void Application::WakeWordInvoke(const std::string& wake_word) {
     if (!protocol_) {
         return;

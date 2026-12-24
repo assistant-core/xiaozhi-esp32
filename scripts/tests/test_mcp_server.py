@@ -38,6 +38,7 @@ class McpServerTest(unittest.TestCase):
                 #include <string>
                 #include <utility>
                 #include <vector>
+                enum DeviceState { kDeviceStateIdle };
                 class Application {
                 public:
                     std::vector<std::function<void()>> pending;
@@ -59,6 +60,8 @@ class McpServerTest(unittest.TestCase):
                         std::cout << "default\t" << payload << '\n';
                     }
                     void Reboot() { std::abort(); }
+                    bool StartConversation() { std::abort(); }
+                    bool SetDeviceState(DeviceState) { std::abort(); }
                     bool UpgradeFirmware(const std::string&) { std::abort(); }
                 };
                 class Settings {

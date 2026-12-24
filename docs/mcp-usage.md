@@ -121,6 +121,7 @@ These tools are hidden by default. The backend must pass `withUserTools=true` to
 |------|-------------|
 | `self.get_system_info` | Return a JSON blob describing the system. |
 | `self.reboot` | Reboot the device after a short delay. |
+| `self.conversation.start` | Open a conversation without the wake word, for something the server has to say. Returns `true` when it starts, `false` when the device is not idle or an alarm is ringing. The answer is sent before the channel opens; a popup sound says that the microphone is on. |
 | `self.upgrade_firmware` | Download firmware from `url` and install it, then reboot. |
 | `self.screen.get_info` | Return the current screen width, height, and whether it is monochrome (LVGL boards only). |
 | `self.screen.snapshot` | Snapshot the screen as JPEG and upload it to `url` (LVGL boards, when `CONFIG_LV_USE_SNAPSHOT=y`). |

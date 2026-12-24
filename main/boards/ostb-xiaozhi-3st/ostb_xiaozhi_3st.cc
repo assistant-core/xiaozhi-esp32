@@ -436,6 +436,9 @@ private:
             return external_power_.connected() && !AlarmService::GetInstance().DueWithin(15 * 60) &&
                    !MediaPlayer::GetInstance().IsActive();
         });
+        // A conversation silences a ringing alarm, which only the user may do.
+        Application::GetInstance().SetStartConversationGuard(
+            []() { return !AlarmService::GetInstance().IsRinging(); });
     }
 
     // For a new network, by voice while the old one still works.

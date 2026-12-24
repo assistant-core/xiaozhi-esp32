@@ -350,13 +350,24 @@ void McpServer::AddUserOnlyTools() {
     AddUserOnlyTool("self.reboot", "Reboot the system", PropertyList(),
                     [this](const PropertyList& properties) -> ReturnValue {
                         auto& app = Application::GetInstance();
+                        // Twice: the answer is queued behind the first one, and
+                        // has to leave before the reboot.
                         app.Schedule([&app]() {
-                            ESP_LOGW(TAG, "User requested reboot");
-                            vTaskDelay(pdMS_TO_TICKS(1000));
+                            app.Schedule([&app]() {
+                                ESP_LOGW(TAG, "User requested reboot");
+                                vTaskDelay(pdMS_TO_TICKS(1000));
 
-                            app.Reboot();
+                                app.Reboot();
+                            });
                         });
                         return true;
+                    });
+
+    AddUserOnlyTool("self.conversation.start",
+                    "Open a conversation, as the wake word does, for something the server has to "
+                    "say. Returns false when the device is busy.",
+                    PropertyList(), [](const PropertyList& properties) -> ReturnValue {
+                        return Application::GetInstance().StartConversation();
                     });
 
     // Firmware upgrade

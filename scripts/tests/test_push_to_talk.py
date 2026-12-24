@@ -1,4 +1,4 @@
-"""Push to talk in Application, and the Opus decoder's retry, on the host."""
+"""How Application starts a conversation (push to talk, or asked by the server), and the Opus decoder's retry, on the host."""
 import pathlib
 import shutil
 import subprocess
@@ -60,6 +60,9 @@ struct Application {
     void ContinueOpenAudioChannel(ListeningMode mode);
     void HandleStartListeningEvent();
     void HandleStopListeningEvent();
+    std::function<bool()> start_conversation_guard_;
+    ListeningMode GetDefaultListeningMode() const { return kListeningModeRealtime; }
+    bool StartConversation();
     @can
 };
 @functions
@@ -100,6 +103,39 @@ int main() {
             a.state = s;
             CHECK(!a.CanPushToTalk());
         }
+    }
+    {   // Asked by the server: its answer leaves before the channel opens, and the popup
+        // says that the microphone is on.
+        Application a;
+        bool answered = false;
+        CHECK(a.StartConversation() && a.state == kDeviceStateConnecting);
+        a.Schedule([&]() { answered = true; CHECK(a.protocol_->opens == 0); });
+        a.Drain();
+        CHECK(answered && a.protocol_->opens == 1);
+        CHECK(a.state == kDeviceStateListening && a.listening_mode_ == kListeningModeRealtime);
+        CHECK(a.play_popup_on_listening_);
+    }
+    {   // Whatever else is going on stays as it is.
+        Application a;
+        for (auto s : {kDeviceStateConnecting, kDeviceStateListening, kDeviceStateSpeaking,
+                       kDeviceStateNotifying, kDeviceStateActivating, kDeviceStateWifiConfiguring}) {
+            a.state = s;
+            CHECK(!a.StartConversation() && a.state == s);
+        }
+        a.state = kDeviceStateIdle;  // an alarm rings
+        a.start_conversation_guard_ = []() { return false; };
+        CHECK(!a.StartConversation() && a.state == kDeviceStateIdle);
+        a.start_conversation_guard_ = nullptr;
+        a.protocol_ = nullptr;  // still starting
+        CHECK(!a.StartConversation());
+        CHECK(a.jobs.empty() && a.aborts == 0);
+    }
+    {   // The channel did not open: no popup is left over for the next conversation.
+        Application a;
+        a.protocol_->fails = true;
+        CHECK(a.StartConversation());
+        a.Drain();
+        CHECK(a.state == kDeviceStateIdle && !a.play_popup_on_listening_);
     }
 }
 '''
@@ -154,13 +190,16 @@ class PushToTalkTest(unittest.TestCase):
             run = subprocess.run([binary], capture_output=True, text=True, timeout=60)
             self.assertEqual(run.returncode, 0, run.stderr)
 
-    def test_push_to_talk(self):
+    def test_starting_a_conversation(self):
         cc = (ROOT / "main/application.cc").read_text()
         header = (ROOT / "main/application.h").read_text()
         self.run_cpp(APP.replace("@can", function(header, "bool CanPushToTalk() const"))
-                     .replace("@functions", "\n".join(function(cc, f"void Application::{name}(")
-                              for name in ("ContinueOpenAudioChannel", "HandleStartListeningEvent",
-                                           "HandleStopListeningEvent", "SetListeningMode"))))
+                     .replace("@functions", "\n".join(function(cc, signature) for signature in (
+                         "void Application::ContinueOpenAudioChannel(",
+                         "void Application::HandleStartListeningEvent(",
+                         "void Application::HandleStopListeningEvent(",
+                         "void Application::SetListeningMode(",
+                         "bool Application::StartConversation("))))
 
     def test_a_decoder_that_failed_opens_again(self):
         cc = (ROOT / "main/audio/audio_service.cc").read_text()
