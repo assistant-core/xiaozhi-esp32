@@ -182,7 +182,12 @@ private:
             .screen_off_seconds = 60,
             .standby_seconds = 5 * 60,
             .on_wake = []() { WeatherService::GetInstance().Kick(); },
-            .keep_awake = []() { return MediaPlayer::GetInstance().IsActive(); },
+            // On the cable with a full battery only the screen turns off: a
+            // board on a desk keeps listening for the wake word.
+            .keep_awake =
+                [this]() {
+                    return external_power_.connected() || MediaPlayer::GetInstance().IsActive();
+                },
         });
     }
 
@@ -563,7 +568,7 @@ public:
                                    esp_timer_get_time())) {
             ESP_LOGI(TAG, "Power: %s (charging=%d, level=%d%%)",
                      external_power_.connected() ? "cable" : "battery", charging, level);
-            power_->SetOnBattery(!external_power_.connected());
+            power_->SetOnBattery(!external_power_.charging());
         }
         return true;
     }

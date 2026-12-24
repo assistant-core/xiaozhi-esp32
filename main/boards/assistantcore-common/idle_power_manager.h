@@ -32,9 +32,10 @@ public:
         int standby_seconds = 300;
         // Runs on the main task once a wake has turned the screen back on.
         std::function<void()> on_wake;
-        // While true, standby waits: something (music) needs the full CPU and
-        // the codec. The screen still turns off. Call KeepAwakeEnded() when it
-        // turns false.
+        // While true, standby waits: music needs the full CPU and the codec, or
+        // the board is on the cable. The screen still turns off. Standby then
+        // counts from the last time this was true; KeepAwakeEnded() marks an
+        // end that the check, once a second, could miss.
         std::function<bool()> keep_awake;
     };
 

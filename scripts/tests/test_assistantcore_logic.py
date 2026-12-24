@@ -22,25 +22,26 @@ int main() {
     // Unplugged from boot, at any level below full.
     ExternalPower p;
     CHECK(!p.Update(false, 94, s, s) && !p.connected());
-    // Charges to full; the charger then stops, and the cable is still in.
-    CHECK(p.Update(true, 94, s, s) && p.connected());
-    CHECK(!p.Update(true, 99, s, s));
-    CHECK(!p.Update(false, 99, s, s) && p.connected());
-    CHECK(!p.Update(false, 90, s, s) && p.connected());
+    // Charges to full. The charger then stops, so the screen may turn off, and
+    // the cable still counts as in.
+    CHECK(p.Update(true, 94, s, s) && p.charging() && p.connected());
+    CHECK(!p.Update(true, 99, s, s) && p.charging());
+    CHECK(p.Update(false, 99, s, s) && !p.charging() && p.connected());
+    CHECK(!p.Update(false, 90, s, s) && !p.charging() && p.connected());
     // Unplugged: known once it has drained a little, and it does not flap.
-    CHECK(p.Update(false, 89, s, s) && !p.connected());
+    CHECK(!p.Update(false, 89, s, s) && !p.connected());
     CHECK(!p.Update(false, 94, s, s) && !p.connected());
     // The cable comes out in the middle of a charge.
     CHECK(p.Update(true, 50, s, s));
     CHECK(p.Update(false, 50, s, s) && !p.connected());
     // Booted on the cable with a full battery.
     ExternalPower boot;
-    CHECK(boot.Update(false, 98, s, s) && boot.connected());
+    CHECK(!boot.Update(false, 98, s, s) && !boot.charging() && boot.connected());
     // The placeholder level before the first reading is not a full battery.
     ExternalPower unread;
     CHECK(!unread.Update(false, 100, 0, s) && !unread.connected());
     // Neither is one read long ago.
-    CHECK(boot.Update(false, 98, s, s + ExternalPower::kMaxReadingAgeUs + 1) && !boot.connected());
+    CHECK(!boot.Update(false, 98, s, s + ExternalPower::kMaxReadingAgeUs + 1) && !boot.connected());
 }
 '''
 
