@@ -126,17 +126,17 @@ std::optional<int64_t> AlarmBook::SecondsLeft(const Alarm& alarm, const Now& now
     return alarm.due_wall_s - now.wall_s;
 }
 
-const AlarmBook::Alarm* AlarmBook::Next(const Now& now) const {
-    const Alarm* next = nullptr;
-    int64_t best = 0;
+std::vector<const AlarmBook::Alarm*> AlarmBook::Upcoming(const Now& now) const {
+    std::vector<const Alarm*> upcoming;
     for (const auto& alarm : alarms_) {
-        const auto left = SecondsLeft(alarm, now);
-        if (left && (next == nullptr || *left < best)) {
-            next = &alarm;
-            best = *left;
+        if (SecondsLeft(alarm, now)) {
+            upcoming.push_back(&alarm);
         }
     }
-    return next;
+    std::stable_sort(upcoming.begin(), upcoming.end(), [&](const Alarm* a, const Alarm* b) {
+        return *SecondsLeft(*a, now) < *SecondsLeft(*b, now);
+    });
+    return upcoming;
 }
 
 // One line each: id|timer|due|hour|minute|days|label

@@ -18,6 +18,8 @@ STUBS = r'''
 #include <functional>
 #include <map>
 #include <mutex>
+#include <algorithm>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <variant>
@@ -193,7 +195,8 @@ int main() {
     CHECK(Text(Call("self.alarm.list")) ==
           "Alarm 1 rings in 6 h 30 min 0 s, at 06:30 on Thu 2026-12-24, repeats: daily.\n");
     auto next = alarms.GetNext();
-    CHECK(next.any && !next.timer && next.hour == 6 && next.minute == 30);
+    CHECK(next && !next->timer && next->hour == 6 && next->minute == 30 && next->days == 0x7F);
+    CHECK(alarms.GetUpcoming().size() == 1);
     CHECK(!Call("self.alarm.cancel", {{"id", 7}}));
     Tick(23400);
     CHECK(alarms.IsRinging() && app.alert == "Báo thức 06:30" && alarms.HasPending());
@@ -202,6 +205,7 @@ int main() {
     CHECK(alarms.HasPending());  // tomorrow's
     CHECK(Call("self.alarm.cancel", {{"id", 0}}).has_value());
     CHECK(!alarms.HasPending() && Text(Call("self.alarm.list")) == "None set.");
+    CHECK(!alarms.GetNext() && alarms.GetUpcoming().empty());
 }
 '''
 

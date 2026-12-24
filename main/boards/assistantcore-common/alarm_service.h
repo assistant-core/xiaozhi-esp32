@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -26,13 +27,14 @@ public:
         std::function<void()> on_change;  // ringing started or stopped. Main task
     };
 
-    // What the idle clock shows.
-    struct NextAlarm {
-        bool any = false;
+    // What the screens show.
+    struct Upcoming {
         bool timer = false;
         int64_t due_us = 0;  // in esp_timer time
         int hour = 0;
         int minute = 0;
+        uint8_t days = 0;  // as in AlarmBook::Alarm
+        std::string label;
     };
 
     static AlarmService& GetInstance();
@@ -49,8 +51,9 @@ public:
 
     // Something is set or ringing: the board must not power off. Any task.
     bool HasPending() const { return pending_.load(); }
-    // Any task.
-    NextAlarm GetNext() const;
+    // The one that rings first in front. Any task.
+    std::vector<Upcoming> GetUpcoming() const;
+    std::optional<Upcoming> GetNext() const;
     bool DueWithin(int seconds) const;
 
 private:
@@ -60,8 +63,8 @@ private:
     esp_timer_handle_t timer_ = nullptr;
     std::atomic<bool> ringing_{false};
     std::atomic<bool> pending_{false};
-    mutable std::mutex next_mutex_;
-    NextAlarm next_;  // under next_mutex_
+    mutable std::mutex upcoming_mutex_;
+    std::vector<Upcoming> upcoming_;  // under upcoming_mutex_
 
     // Main task only.
     AlarmBook book_;

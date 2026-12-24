@@ -56,8 +56,8 @@ public:
 
     // Seconds until alarm rings; nullopt while the clock is not set.
     static std::optional<int64_t> SecondsLeft(const Alarm& alarm, const Now& now);
-    // The one that rings first.
-    const Alarm* Next(const Now& now) const;
+    // Those whose time is known, the one that rings first in front.
+    std::vector<const Alarm*> Upcoming(const Now& now) const;
 
     std::string Serialize() const;
     void Deserialize(std::string_view text);

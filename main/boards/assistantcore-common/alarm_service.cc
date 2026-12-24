@@ -78,33 +78,39 @@ void AlarmService::Save() {
 
 void AlarmService::Publish() {
     const auto now = Now();
-    const auto* alarm = book_.Next(now);
-    NextAlarm next;
-    if (alarm != nullptr) {
-        next.any = true;
-        next.timer = alarm->timer;
-        next.due_us = alarm->timer
-                          ? alarm->due_us
-                          : now.mono_us + (alarm->due_wall_s - now.wall_s) * kSecondUs;
-        next.hour = alarm->hour;
-        next.minute = alarm->minute;
+    std::vector<Upcoming> upcoming;
+    for (const auto* alarm : book_.Upcoming(now)) {
+        upcoming.push_back({
+            .timer = alarm->timer,
+            .due_us = alarm->timer ? alarm->due_us
+                                   : now.mono_us + (alarm->due_wall_s - now.wall_s) * kSecondUs,
+            .hour = alarm->hour,
+            .minute = alarm->minute,
+            .days = alarm->days,
+            .label = alarm->label,
+        });
     }
     {
-        std::lock_guard<std::mutex> lock(next_mutex_);
-        next_ = next;
+        std::lock_guard<std::mutex> lock(upcoming_mutex_);
+        upcoming_ = std::move(upcoming);
     }
     pending_.store(!book_.alarms().empty() || !due_.empty() || ringing_.load());
 }
 
-AlarmService::NextAlarm AlarmService::GetNext() const {
-    std::lock_guard<std::mutex> lock(next_mutex_);
-    return next_;
+std::vector<AlarmService::Upcoming> AlarmService::GetUpcoming() const {
+    std::lock_guard<std::mutex> lock(upcoming_mutex_);
+    return upcoming_;
+}
+
+std::optional<AlarmService::Upcoming> AlarmService::GetNext() const {
+    std::lock_guard<std::mutex> lock(upcoming_mutex_);
+    return upcoming_.empty() ? std::nullopt : std::optional(upcoming_.front());
 }
 
 bool AlarmService::DueWithin(int seconds) const {
     const auto next = GetNext();
     return IsRinging() ||
-           (next.any && next.due_us - esp_timer_get_time() <= int64_t(seconds) * kSecondUs);
+           (next && next->due_us - esp_timer_get_time() <= int64_t(seconds) * kSecondUs);
 }
 
 void AlarmService::Tick() {

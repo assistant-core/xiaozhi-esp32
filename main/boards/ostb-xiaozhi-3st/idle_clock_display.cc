@@ -4,6 +4,7 @@
 #include "application.h"
 #include "assets/lang_config.h"
 #include "board.h"
+#include "clock_style.h"
 #include "lvgl_theme.h"
 #include "media_player.h"
 #include "weather_service.h"
@@ -32,111 +33,7 @@ void FormatDate(const struct tm& tm, char* buffer, size_t size) {
 
 constexpr int kFlipHalfMs = 150;
 
-// The clock's own colors, apart from the platform design. By day, Tokyo Night
-// (github.com/folke/tokyonight.nvim): solid blue hour cards and violet minute
-// cards, Night on the dark theme and Day on the light one. From 22:00 to 06:00
-// a warm red on black, whatever the theme: red light disturbs sleep least.
-// Flat colors only, since RGB565 shows gradients as bands.
-struct ClockPalette {
-    uint32_t background;
-    uint32_t hour_card;
-    uint32_t minute_card;
-    uint32_t digit;
-    uint32_t colon;
-    uint32_t text;
-    uint32_t muted;
-    uint32_t cold;  // under 20 °C
-    uint32_t mild;  // under 28 °C, and a battery above 40%
-    uint32_t warm;  // under 34 °C, and a battery down to 20%
-    uint32_t hot;   // from 34 °C, and a battery below 20%
-    lv_opa_t icon_tint;  // how much of the digit color covers the weather icon
-};
-
-constexpr ClockPalette kTokyoNight = {
-    .background = 0x1A1B26,   // bg
-    .hour_card = 0x7AA2F7,    // blue
-    .minute_card = 0xBB9AF7,  // magenta
-    .digit = 0x1A1B26,
-    .colon = 0xFF9E64,        // orange
-    .text = 0xC0CAF5,         // fg
-    .muted = 0xA9B1D6,        // fg_dark
-    .cold = 0x7DCFFF,         // cyan
-    .mild = 0x9ECE6A,         // green
-    .warm = 0xFF9E64,         // orange
-    .hot = 0xF7768E,          // red
-    .icon_tint = LV_OPA_TRANSP,
-};
-
-constexpr ClockPalette kTokyoDay = {
-    .background = 0xE1E2E7,
-    .hour_card = 0x2E7DE9,
-    .minute_card = 0x9854F1,
-    .digit = 0xFFFFFF,
-    .colon = 0xB15C00,
-    .text = 0x3760BF,
-    .muted = 0x68709A,  // dark5
-    .cold = 0x007197,
-    .mild = 0x587539,
-    .warm = 0xB15C00,
-    .hot = 0xF52A65,
-    .icon_tint = LV_OPA_TRANSP,
-};
-
-constexpr ClockPalette kNight = {
-    .background = 0x000000,
-    .hour_card = 0x140A08,
-    .minute_card = 0x140A08,
-    .digit = 0xE0512F,
-    .colon = 0x9A3420,
-    .text = 0xC0492B,
-    .muted = 0x8F3A26,
-    .cold = 0xE0512F,
-    .mild = 0x8F3A26,
-    .warm = 0xE0512F,
-    .hot = 0xFF3B1F,
-    .icon_tint = LV_OPA_70,
-};
-
-bool IsNight(const struct tm& tm) { return tm.tm_hour >= 22 || tm.tm_hour < 6; }
-
-const ClockPalette& PaletteFor(Theme* theme, bool night) {
-    if (night) {
-        return kNight;
-    }
-    return theme != nullptr && theme->name() == "light" ? kTokyoDay : kTokyoNight;
-}
-
-lv_color_t TemperatureColor(const ClockPalette& palette, int celsius) {
-    if (celsius < 20) {
-        return lv_color_hex(palette.cold);
-    }
-    if (celsius < 28) {
-        return lv_color_hex(palette.mild);
-    }
-    if (celsius < 34) {
-        return lv_color_hex(palette.warm);
-    }
-    return lv_color_hex(palette.hot);
-}
-
 using ClockDigit = IdleClockDisplay::ClockDigit;
-
-// A plain box: no theme padding, border, background or scrolling.
-lv_obj_t* CreateBox(lv_obj_t* parent) {
-    lv_obj_t* box = lv_obj_create(parent);
-    lv_obj_remove_style_all(box);
-    lv_obj_remove_flag(box, LV_OBJ_FLAG_SCROLLABLE);
-    return box;
-}
-
-lv_obj_t* CreateRow(lv_obj_t* parent, int gap) {
-    lv_obj_t* row = CreateBox(parent);
-    lv_obj_set_size(row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(row, gap, 0);
-    return row;
-}
 
 void SetDigitText(ClockDigit* digit, int value) {
     char text[2] = {static_cast<char>('0' + value), '\0'};
@@ -190,10 +87,10 @@ void IdleClockDisplay::SetupUI() {
     auto theme = static_cast<LvglTheme*>(current_theme_);
     auto icon_font = theme->icon_font()->font();
 
-    // Smaller than the clock alone needs, to leave room for the place and the
-    // weather under the date.
-    const int card_w = width_ * 16 / 100;
-    const int card_h = height_ * 30 / 100;
+    // Smaller than the clock alone needs, to leave room for the weather
+    // under the date.
+    const int card_w = width_ * 18 / 100;
+    const int card_h = height_ * 35 / 100;
     const int gap = width_ * 2 / 100;
     const int dot = card_h / 9;
     // The largest built-in font is 48 px: scale the digits up to fill the card.
@@ -264,15 +161,8 @@ void IdleClockDisplay::SetupUI() {
 
     clock_date_label_ = lv_label_create(clock_box_);
 
-    // The weather: the place, then the icon, the temperature now and today's
-    // high and low. Both hide until WeatherService has a reading.
-    clock_place_label_ = lv_label_create(clock_box_);
-    lv_obj_set_width(clock_place_label_, LV_PCT(80));
-    lv_obj_set_style_text_align(clock_place_label_, LV_TEXT_ALIGN_CENTER, 0);
-    lv_label_set_long_mode(clock_place_label_, LV_LABEL_LONG_DOT);
-    lv_label_set_text(clock_place_label_, "");
-    lv_obj_add_flag(clock_place_label_, LV_OBJ_FLAG_HIDDEN);
-
+    // The weather: the icon, the temperature now and today's high and low. It
+    // hides until WeatherService has a reading. The weather page has the place.
     clock_weather_row_ = CreateRow(clock_box_, theme->spacing(4));
     clock_weather_icon_ = lv_image_create(clock_weather_row_);
     lv_obj_set_size(clock_weather_icon_, WEATHER_ICON_SIZE, WEATHER_ICON_SIZE);
@@ -285,6 +175,7 @@ void IdleClockDisplay::SetupUI() {
     lv_obj_add_flag(clock_weather_row_, LV_OBJ_FLAG_HIDDEN);
 
     SetupMediaUI();
+    SetupPages();
     ApplyClockTheme(current_theme_);
 
     // The low battery warning stays on top.
@@ -315,7 +206,6 @@ void IdleClockDisplay::ApplyClockTheme(Theme* theme) {
     lv_obj_set_style_text_color(clock_network_label_, lv_color_hex(palette.muted), 0);
     lv_obj_set_style_text_color(clock_alarm_label_, lv_color_hex(palette.colon), 0);
     lv_obj_set_style_text_color(clock_date_label_, lv_color_hex(palette.muted), 0);
-    lv_obj_set_style_text_color(clock_place_label_, lv_color_hex(palette.text), 0);
     lv_obj_set_style_text_color(clock_range_label_, lv_color_hex(palette.muted), 0);
     lv_obj_set_style_image_recolor(clock_weather_icon_, lv_color_hex(palette.digit), 0);
     lv_obj_set_style_image_recolor_opa(clock_weather_icon_, palette.icon_tint, 0);
@@ -337,6 +227,20 @@ void IdleClockDisplay::ApplyClockTheme(Theme* theme) {
             color = lv_color_hex(palette.digit);
         }
         lv_obj_set_style_bg_color(media_bars_[i], color, 0);
+    }
+
+    for (int i = kFirstPage; i <= kLastPage; i++) {
+        if (auto page = PageAt(i)) {
+            page->SetPalette(palette);
+        }
+    }
+    dot_colors_ = {lv_color_hex(palette.colon),
+                   lv_color_mix(lv_color_hex(palette.muted), lv_color_hex(palette.background),
+                                LV_OPA_40)};
+    dots_page_ = kNoPage;
+    ShowDots(!lv_obj_has_flag(dots_box_, LV_OBJ_FLAG_HIDDEN));
+    if (shown_page_ != nullptr) {
+        shown_page_->Refresh();
     }
 }
 
@@ -387,20 +291,19 @@ bool IdleClockDisplay::ChatAreaEmpty() {
 // rings. Empty for none.
 static std::string NextAlarmText() {
     const auto next = AlarmService::GetInstance().GetNext();
-    const int64_t left_us = next.due_us - esp_timer_get_time();
-    const int left = static_cast<int>((left_us + 999999) / 1000000);
-    if (!next.any || left_us < 0 || left > 24 * 3600) {
+    if (!next) {
         return "";
     }
-    char text[32];
-    if (!next.timer) {
-        snprintf(text, sizeof(text), LV_SYMBOL_BELL " %02d:%02d", next.hour, next.minute);
-    } else if (left >= 3600) {
-        snprintf(text, sizeof(text), LV_SYMBOL_BELL " %d:%02d:%02d", left / 3600, left / 60 % 60,
-                 left % 60);
-    } else {
-        snprintf(text, sizeof(text), LV_SYMBOL_BELL " %d:%02d", left / 60, left % 60);
+    const int64_t left_us = next->due_us - esp_timer_get_time();
+    const int left = static_cast<int>((left_us + 999999) / 1000000);
+    if (left_us < 0 || left > 24 * 3600) {
+        return "";
     }
+    if (next->timer) {
+        return LV_SYMBOL_BELL " " + FormatTimeLeft(left);
+    }
+    char text[16];
+    snprintf(text, sizeof(text), LV_SYMBOL_BELL " %02d:%02d", next->hour, next->minute);
     return text;
 }
 
@@ -458,12 +361,13 @@ void IdleClockDisplay::RefreshWeather() {
     if (clock_box_ == nullptr) {
         return;
     }
+    if (shown_page_ == &weather_page_) {
+        weather_page_.Refresh();
+    }
     if (!have) {
-        lv_obj_add_flag(clock_place_label_, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(clock_weather_row_, LV_OBJ_FLAG_HIDDEN);
         return;
     }
-    lv_label_set_text(clock_place_label_, reading.place.c_str());
     lv_image_set_src(clock_weather_icon_,
                      &weather_icons[WeatherService::IconFor(reading.wmo_code, reading.is_day)]);
     lv_label_set_text_fmt(clock_temp_label_, "%d\xC2\xB0" "C", reading.temp_c);
@@ -475,12 +379,11 @@ void IdleClockDisplay::RefreshWeather() {
     } else {
         lv_obj_add_flag(clock_range_label_, LV_OBJ_FLAG_HIDDEN);
     }
-    lv_obj_remove_flag(clock_place_label_, LV_OBJ_FLAG_HIDDEN);
     lv_obj_remove_flag(clock_weather_row_, LV_OBJ_FLAG_HIDDEN);
 }
 
-// The clock shows while the device idles with an empty chat area, a set time
-// and no notification on the status bar.
+// The clock, or the page the user swiped to, shows while the device idles with
+// an empty chat area, a set time and no notification on the status bar.
 void IdleClockDisplay::RefreshIdleClock(bool force) {
     time_t now = time(nullptr);
     struct tm tm_now;
@@ -493,12 +396,17 @@ void IdleClockDisplay::RefreshIdleClock(bool force) {
     // Read under the lock: the player's tasks refresh the clock too, and a
     // state read before a wait could put the clock over a conversation.
     const bool idle = Application::GetInstance().GetDeviceState() == kDeviceStateIdle;
-    const bool visible = idle && esp_timer_get_time() >= clock_held_until_us_.load() &&
+    const bool free = idle && ChatAreaEmpty();
+    const bool visible = free && esp_timer_get_time() >= clock_held_until_us_.load() &&
                          tm_now.tm_year >= kFirstValidYear - 1900 &&
-                         ChatAreaEmpty() &&
                          lv_obj_has_flag(notification_label_, LV_OBJ_FLAG_HIDDEN);
-    // While music plays, the player screen covers the screen instead.
-    const bool media = visible && MediaPlayer::GetInstance().IsActive();
+    // A conversation or an alarm ends at the clock. A notification, such as the
+    // volume, comes back to the page.
+    if (!free || esp_timer_get_time() >= page_until_us_.load()) {
+        page_ = kHomePage;
+    }
+    // While music plays, the player screen takes the clock's place.
+    const bool media = visible && page_ == kHomePage && MediaPlayer::GetInstance().IsActive();
     const bool was_visible = clock_visible_;
     if (visible != clock_visible_) {
         clock_visible_ = visible;
@@ -512,14 +420,21 @@ void IdleClockDisplay::RefreshIdleClock(bool force) {
             clock_paused_gif_ = false;
         }
     }
-    if (lv_obj_has_flag(clock_box_, LV_OBJ_FLAG_HIDDEN) == (visible && !media)) {
-        if (visible && !media) {
-            lv_obj_remove_flag(clock_box_, LV_OBJ_FLAG_HIDDEN);
-        } else {
-            lv_obj_add_flag(clock_box_, LV_OBJ_FLAG_HIDDEN);
-        }
-    }
+    SetHidden(clock_box_, !visible || media || page_ != kHomePage);
     ShowMedia(media);
+    ClockPage* page = visible ? PageAt(page_) : nullptr;
+    if (page != shown_page_) {
+        if (shown_page_ != nullptr) {
+            SetHidden(shown_page_->box(), true);
+        }
+        if (page != nullptr) {
+            SetHidden(page->box(), false);
+        }
+        shown_page_ = page;
+        force = true;
+    }
+    // The player fills its screen to the bottom.
+    ShowDots(visible && !media);
     if (!visible) {
         return;
     }
@@ -531,6 +446,9 @@ void IdleClockDisplay::RefreshIdleClock(bool force) {
 
     const int minute = tm_now.tm_hour * 60 + tm_now.tm_min;
     if (!force && minute == clock_minute_) {
+        if (shown_page_ == &alarm_page_) {
+            alarm_page_.Refresh();  // counts down every second
+        }
         return;
     }
     if (IsNight(tm_now) != clock_night_) {
@@ -561,6 +479,77 @@ void IdleClockDisplay::RefreshIdleClock(bool force) {
     lv_label_set_text(clock_date_label_, text);
     // Once a minute: a reading that has grown too old hides here.
     RefreshWeather();
+    if (shown_page_ != nullptr && shown_page_ != &weather_page_) {
+        shown_page_->Refresh();
+    }
+}
+
+void IdleClockDisplay::SetupPages() {
+    auto theme = static_cast<LvglTheme*>(current_theme_);
+    for (int i = kFirstPage; i <= kLastPage; i++) {
+        if (auto page = PageAt(i)) {
+            page->Create(lv_screen_active(), theme, width_, height_);
+        }
+    }
+    // One dot per page, over whichever page shows.
+    dots_box_ = CreateRow(lv_screen_active(), 6);
+    for (auto& dot : dots_) {
+        dot = CreateBox(dots_box_);
+        lv_obj_set_size(dot, kDotSize, kDotSize);
+        lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
+    }
+    lv_obj_align(dots_box_, LV_ALIGN_BOTTOM_MID, 0, -4);
+    lv_obj_add_flag(dots_box_, LV_OBJ_FLAG_HIDDEN);
+}
+
+ClockPage* IdleClockDisplay::PageAt(int index) {
+    switch (index) {
+    case -1:
+        return &alarm_page_;
+    case 1:
+        return &weather_page_;
+    case 2:
+        return &calendar_page_;
+    default:
+        return nullptr;  // the clock, or the player
+    }
+}
+
+// Display lock held.
+void IdleClockDisplay::ShowDots(bool show) {
+    SetHidden(dots_box_, !show);
+    if (!show || dots_page_ == page_) {
+        return;
+    }
+    dots_page_ = page_;
+    for (int i = 0; i < kPageCount; i++) {
+        lv_obj_set_style_bg_color(dots_[i], dot_colors_[i == page_ - kFirstPage ? 0 : 1], 0);
+    }
+}
+
+void IdleClockDisplay::KeepPage() { page_until_us_.store(esp_timer_get_time() + kPageTimeoutUs); }
+
+void IdleClockDisplay::Swipe(int step) {
+    DisplayLockGuard lock(this);
+    auto& app = Application::GetInstance();
+    // A message left on the idle screen covers the pages: the swipe takes it
+    // away. Not while the clock is held back for the reply to a question.
+    if (app.GetDeviceState() == kDeviceStateIdle && !ChatAreaEmpty() &&
+        esp_timer_get_time() >= clock_held_until_us_.load()) {
+        app.DismissAlert();
+        return;
+    }
+    // Pages turn only on a screen that shows them: not over a conversation.
+    if (!clock_visible_) {
+        return;
+    }
+    KeepPage();
+    const int page = std::clamp(page_ + step, kFirstPage, kLastPage);
+    if (page != page_) {
+        page_ = page;
+        RefreshIdleClock();
+    }
 }
 
 // The player screen: what plays, how long, a spectrum, and the lyrics when
@@ -636,8 +625,12 @@ void IdleClockDisplay::SetupMediaUI() {
 void IdleClockDisplay::RefreshMedia() { RefreshIdleClock(true); }
 
 void IdleClockDisplay::SetPowerSaveMode(bool on) {
-    AssistantCoreLcdDisplay::SetPowerSaveMode(on);
     DisplayLockGuard lock(this);
+    if (on && page_ != kHomePage) {
+        page_until_us_.store(0);  // wakes to the clock
+        RefreshIdleClock();
+    }
+    AssistantCoreLcdDisplay::SetPowerSaveMode(on);
     screen_asleep_ = on;
     UpdateMediaTimer();
 }

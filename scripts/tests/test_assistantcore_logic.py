@@ -13,6 +13,8 @@ CHECK = r'''
 #include <cstdio>
 #include <cstdlib>
 #include <initializer_list>
+#include <map>
+#include <string>
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "line %d: %s\n", __LINE__, #x); _Exit(1); } } while (0)
 '''
 
@@ -96,6 +98,59 @@ int main() {
         g.Update(true, 2100 * ms); g.IgnorePress(); g.Update(false, 2150 * ms);
         g.Update(true, 2250 * ms);
         CHECK(g.Update(false, 2300 * ms) == E::kNone);  // the first tap that counts
+    }
+    // One touch from x to x + dx, y + dy in ms_long, polled every 20 ms: what it does.
+    auto drag = [&](TouchGesture& g, int64_t start, int ms_long, int dx, int dy) {
+        std::string events;
+        CHECK(g.Update(true, start * ms, 150, 120) == E::kPress);
+        for (int t = 20; t <= ms_long; t += 20) {
+            switch (g.Update(true, (start + t) * ms, 150 + dx * t / ms_long, 120 + dy * t / ms_long)) {
+                case E::kSwipeLeft: events += 'L'; break;
+                case E::kSwipeRight: events += 'R'; break;
+                case E::kHoldStart: events += 'H'; break;
+                case E::kNone: break;
+                default: events += '?';
+            }
+        }
+        switch (g.Update(false, (start + ms_long + 20) * ms)) {
+            case E::kDoubleTap: events += 'D'; break;
+            case E::kHoldEnd: events += 'h'; break;
+            case E::kNone: break;
+            default: events += '?';
+        }
+        return events;
+    };
+    {   // Swipes: once per touch, and two quick ones are no double tap
+        TouchGesture g;
+        CHECK(drag(g, 0, 100, -100, 10) == "L");
+        CHECK(drag(g, 200, 100, -100, -10) == "L");
+        CHECK(drag(g, 400, 100, 140, 40) == "R");
+        // Nor are a swipe and a tap, but two taps after it are.
+        CHECK(drag(g, 600, 60, 3, 0) == "");
+        CHECK(drag(g, 800, 60, 0, 3) == "D");
+    }
+    {   // A slow swipe does not open the microphone
+        TouchGesture g;
+        CHECK(drag(g, 0, 1000, -120, 0) == "L");
+        // Up, down, slanted or too short: nothing, and never a tap or a hold.
+        CHECK(drag(g, 2000, 100, 0, 100) == "");
+        CHECK(drag(g, 2200, 100, 60, 90) == "");
+        CHECK(drag(g, 2400, 100, 30, 0) == "");
+        CHECK(drag(g, 2600, 700, 0, -60) == "");
+    }
+    {   // A hold that wanders is a hold, also when it moves far once it talks
+        TouchGesture g;
+        CHECK(drag(g, 0, 700, 12, -9) == "Hh");
+        g.Update(true, 1000 * ms, 100, 100);
+        CHECK(g.Update(true, 1500 * ms, 102, 100) == E::kHoldStart);
+        CHECK(g.Update(true, 2000 * ms, 280, 100) == E::kNone);
+        CHECK(g.Update(false, 2050 * ms) == E::kHoldEnd);
+    }
+    {   // The touch that woke the screen does not turn a page
+        TouchGesture g;
+        g.Update(true, 0, 200, 100); g.IgnorePress();
+        CHECK(g.Update(true, 50 * ms, 50, 100) == E::kNone);
+        CHECK(g.Update(false, 100 * ms) == E::kNone);
     }
 }
 '''
@@ -195,11 +250,11 @@ int main() {
         CHECK(back.alarms()[0].label == "a b c" && back.alarms()[1].days == 0x7F);
         // The clock is not set yet: nothing rings and nothing is lost.
         CHECK(back.TakeDue({5 * s, 20, false}, &changed).empty() && !changed);
-        CHECK(back.Next({5 * s, 20, false}) == nullptr);
+        CHECK(back.Upcoming({5 * s, 20, false}).empty());
         // 16 minutes later: the 00:05 alarm is dropped, the timer still rings.
         auto due = back.TakeDue({10 * s, thursday + 960, true}, &changed);
         CHECK(due.size() == 1 && due[0].timer);
-        CHECK(back.alarms().size() == 1 && back.Next({10 * s, thursday + 960, true})->hour == 6);
+        CHECK(back.alarms().size() == 1 && back.Upcoming({10 * s, thursday + 960, true})[0]->hour == 6);
         // Off for two days: the daily alarm moves on without ringing.
         CHECK(back.TakeDue({10 * s, thursday + 2 * 86400 + 30000, true}, &changed).empty());
         CHECK(changed && back.alarms()[0].due_wall_s == thursday + 3 * 86400 + 23400);
@@ -216,6 +271,15 @@ int main() {
         CHECK(back.TakeDue({5 * s, thursday + 60, true}, &changed).empty());
         CHECK(*AlarmBook::SecondsLeft(back.alarms()[0], {5 * s, thursday + 60, true}) == 540);
     }
+    {   // The next one to ring first
+        AlarmBook book;
+        const Now now{0, thursday, true};
+        book.AddAlarm(now, 6, 30, 0x7F, "");
+        book.AddTimer(now, 7 * 3600, "");
+        book.AddTimer(now, 60, "");
+        const auto order = book.Upcoming(now);
+        CHECK(order.size() == 3 && order[0]->id == 3 && order[1]->id == 1 && order[2]->id == 2);
+    }
     {   // Limits, ids, garbage
         AlarmBook book;
         const Now now{0, thursday, true};
@@ -227,6 +291,75 @@ int main() {
         CHECK(longest->label == std::string(59, 'x'));  // no half character
         book.Deserialize("nonsense\n1|1|x\n\n2|0|1798093800|6|30|0|ok\n3|1|0|0|0|0|no clock\n");
         CHECK(book.alarms().size() == 1 && book.alarms()[0].id == 2 && book.alarms()[0].label == "ok");
+    }
+}
+'''
+
+LUNAR_CALENDAR = r'''
+int64_t Day(int year, unsigned month, unsigned day) {
+    using namespace std::chrono;
+    return sys_days{std::chrono::year(year) / month / day}.time_since_epoch().count();
+}
+std::string Lunar(int year, unsigned month, unsigned day) {
+    const auto l = ToLunarDate(Day(year, month, day));
+    if (!l) return "none";
+    return std::to_string(l->day) + "/" + std::to_string(l->month) + (l->leap ? "+" : "") + "/" +
+           std::to_string(l->year);
+}
+int main() {
+    CHECK(Lunar(2026, 12, 24) == "16/11/2026");
+    CHECK(Lunar(2026, 2, 16) == "29/12/2025" && Lunar(2026, 2, 17) == "1/1/2026");
+    CHECK(Lunar(2027, 2, 6) == "1/1/2027");
+    CHECK(Lunar(2025, 10, 6) == "15/8/2025");  // Mid-Autumn
+    // Leap months: 6 in 2025, 11 in 2033.
+    CHECK(Lunar(2025, 7, 24) == "30/6/2025" && Lunar(2025, 7, 25) == "1/6+/2025");
+    CHECK(Lunar(2025, 8, 22) == "29/6+/2025" && Lunar(2025, 8, 23) == "1/7/2025");
+    CHECK(Lunar(2033, 12, 22) == "1/11+/2033" && Lunar(2034, 1, 20) == "1/12/2033");
+    // A day before China.
+    CHECK(Lunar(2030, 2, 2) == "1/1/2030" && Lunar(2053, 2, 18) == "1/1/2053");
+    CHECK(Lunar(2024, 2, 9) == "none" && Lunar(2024, 2, 10) == "1/1/2024");
+    CHECK(Lunar(1970, 1, 1) == "none" && Lunar(2150, 1, 1) == "none");
+    // No day is skipped or counted twice.
+    int previous = 0;
+    for (int64_t day = Day(2024, 2, 10); day <= Day(2099, 12, 31); day++) {
+        const auto l = ToLunarDate(day);
+        CHECK(l && l->month >= 1 && l->month <= 12);
+        CHECK(l->day == previous + 1 || (l->day == 1 && previous >= 29));
+        previous = l->day;
+    }
+    CHECK(LunarYearName(2026) == "Bính Ngọ" && LunarYearName(1984) == "Giáp Tý");
+    CHECK(LunarDayName(Day(2000, 1, 1)) == "Mậu Ngọ");
+    // The nearest one, then the next day off.
+    auto next = [](int year, unsigned month, unsigned day) {
+        std::string text;
+        for (const auto& o : NextOccasions(Day(year, month, day), true)) {
+            text += o.name + std::string(o.day_off ? "*" : "") + " " + std::to_string(o.days_left) + "; ";
+        }
+        return text;
+    };
+    CHECK(next(2026, 12, 23) == "Đêm Giáng sinh 1; Tết Dương lịch* 9; ");
+    CHECK(next(2027, 1, 30) == "Ông Công Ông Táo 0; Tết Nguyên Đán* 7; ");
+    CHECK(next(2027, 2, 5) == "Giao thừa 0; Tết Nguyên Đán* 1; ");
+    CHECK(next(2027, 2, 6) == "Tết Nguyên Đán* 0; Mùng 2 Tết* 1; ");
+    CHECK(next(2027, 4, 30) == "Giải phóng 30/4* 0; Quốc tế Lao động* 1; ");
+    CHECK(next(2027, 12, 30) == "Tết Dương lịch* 2; Tết Nguyên Đán* 27; ");
+    // Days by the week, two on one day, and one by the sun.
+    CHECK(next(2027, 5, 9) == "Ngày của Mẹ 0; Thương binh Liệt sĩ* 79; ");
+    CHECK(next(2027, 6, 20) == "Ngày của Cha 0; Thương binh Liệt sĩ* 37; ");
+    CHECK(next(2026, 6, 21) == "Ngày Báo chí 0; Ngày của Cha 0; ");
+    CHECK(next(2027, 4, 5) == "Tết Thanh Minh 0; Giỗ Tổ Hùng Vương* 11; ");
+    CHECK(next(2024, 4, 4) == "Tết Thanh Minh 0; Giỗ Tổ Hùng Vương* 14; ");
+    CHECK(OccasionsOn(Day(2020, 4, 4), true).empty());
+    // Every year has each of them once, and a holiday of a leap month is not kept twice.
+    for (int year = 2025; year <= 2099; year++) {
+        std::map<std::string, int> count;
+        for (int64_t day = Day(year, 1, 1); day <= Day(year, 12, 31); day++) {
+            for (const auto& o : OccasionsOn(day, true)) count[o.name]++;
+        }
+        CHECK(count["Tết Nguyên Đán"] == 1 && count["Tết Thanh Minh"] == 1);
+        CHECK(count["Tết Đoan Ngọ"] == 1 && count["Tết Trung Thu"] == 1);
+        CHECK(count["Ngày của Mẹ"] == 1 && count["Ngày của Cha"] == 1);
+        CHECK(count["Giỗ Tổ Hùng Vương"] == 1 && count["Giao thừa"] == 1);
     }
 }
 '''
@@ -261,6 +394,12 @@ class AssistantCoreLogicTest(unittest.TestCase):
 
     def test_alarm_book(self):
         self.run_cpp(source(SHARED / "alarm_book.h", SHARED / "alarm_book.cc"), ALARM_BOOK)
+
+    def test_lunar_calendar(self):
+        table = (SHARED / "lunar_table.inc").read_text()
+        code = (SHARED / "lunar_calendar.cc").read_text().replace('#include "lunar_table.inc"', table)
+        self.run_cpp(source(SHARED / "lunar_calendar.h"), code.replace('#include "lunar_calendar.h"', ""),
+                     LUNAR_CALENDAR)
 
 
 if __name__ == "__main__":

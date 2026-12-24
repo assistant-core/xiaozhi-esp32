@@ -276,8 +276,9 @@ private:
 
     // A touch wakes the screen or silences an alarm. A double tap starts or
     // stops a chat. Holding the screen is push to talk: the assistant answers
-    // when it is let go. A single tap does nothing more, and neither does the
-    // touch that woke the screen.
+    // when it is let go. A swipe closes the message on the idle screen or turns
+    // its page. A single tap does nothing more, and neither does the touch that
+    // woke the screen.
     static void touchpad_daemon(void *param) {
         vTaskDelay(pdMS_TO_TICKS(2000));
         auto &board = (OstbXiaozhi3stBoard&)Board::GetInstance();
@@ -285,17 +286,22 @@ private:
         auto touchpad = board.GetTouchpad();
         TouchGesture gesture;
         bool talking = false;
+        bool touched = false;
+        bool lifted_once = false;
+        int x = 0;
+        int y = 0;
         int failures = 0;
         while (1) {
-            vTaskDelay(pdMS_TO_TICKS(50));
+            // A quick swipe lasts about 100 ms, so look often while a finger is down.
+            vTaskDelay(pdMS_TO_TICKS(touched ? 20 : board.power_->IsLowPower() ? 50 : 30));
             if (board.AwaitingReply() && app.GetDeviceState() == kDeviceStateSpeaking) {
                 // The reply is here: when it ends, idle means idle again.
                 board.awaiting_reply_until_us_ = 0;
                 board.display_->HoldClock(0);
             }
             if (!touchpad->UpdateTouchPoint()) {
-                // Keep the last state; log the first failure, then every 10 s.
-                if (++failures == 1 || failures % 200 == 0) {
+                // Keep the last state; log the first failure, then about every 10 s.
+                if (++failures == 1 || failures % 300 == 0) {
                     ESP_LOGW(TAG, "Touch read failed (%d in a row)", failures);
                 }
                 if (!talking) {
@@ -305,11 +311,28 @@ private:
             } else {
                 failures = 0;
             }
-            switch (gesture.Update(touchpad->GetTouchPoint().num > 0, esp_timer_get_time())) {
+            // A moving finger can read as lifted for one poll: it takes two.
+            const auto& point = touchpad->GetTouchPoint();
+            const bool lifted = point.num == 0;
+            touched = !lifted || (touched && !lifted_once);
+            lifted_once = lifted;
+            if (!lifted) {
+                x = point.x;
+                y = point.y;
+            }
+            switch (gesture.Update(touched, esp_timer_get_time(), x, y)) {
                 case TouchGesture::Event::kPress:
                     if (board.OnlyWakes()) {
                         gesture.IgnorePress();
+                    } else {
+                        board.display_->KeepPage();
                     }
+                    break;
+                case TouchGesture::Event::kSwipeLeft:
+                    app.Schedule([&board]() { board.display_->Swipe(1); });
+                    break;
+                case TouchGesture::Event::kSwipeRight:
+                    app.Schedule([&board]() { board.display_->Swipe(-1); });
                     break;
                 case TouchGesture::Event::kDoubleTap:
                     ESP_LOGI(TAG, "Double tap: toggle chat");

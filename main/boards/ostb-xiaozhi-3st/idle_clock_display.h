@@ -2,7 +2,9 @@
 #define IDLE_CLOCK_DISPLAY_H
 
 #include "assistantcore_lcd_display.h"
+#include "clock_pages.h"
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <string>
@@ -13,6 +15,12 @@
 // WeatherService) while the device idles with no chat text showing. While
 // MediaPlayer plays, a player screen takes the clock's place: the title, a
 // spectrum and the lyrics.
+//
+// A swipe closes a message that covers the clock. Otherwise swipes turn pages
+// beside the clock: timers and alarms to its left, the weather and then the
+// calendar to its right. They only show things. The clock comes back 30 s after
+// the last touch, after a conversation or an alarm, and when the screen turns
+// off.
 class IdleClockDisplay : public AssistantCoreLcdDisplay {
 public:
     using AssistantCoreLcdDisplay::AssistantCoreLcdDisplay;
@@ -32,7 +40,11 @@ public:
     // is none. Any task.
     void RefreshWeather();
 
-    bool ClockVisible() const { return clock_visible_; }
+    // Closes the message on the idle screen, or else goes step pages to the
+    // right, or to the left if negative. The main task.
+    void Swipe(int step);
+    // A touch: the page stays for another 30 s. Any task.
+    void KeepPage();
 
     // MediaPlayer started, paused, resumed or stopped. Any task.
     void RefreshMedia();
@@ -57,7 +69,6 @@ private:
     lv_obj_t* clock_alarm_label_ = nullptr;  // the next timer or alarm
     std::string clock_alarm_shown_;
     lv_obj_t* clock_date_label_ = nullptr;
-    lv_obj_t* clock_place_label_ = nullptr;
     lv_obj_t* clock_weather_row_ = nullptr;
     lv_obj_t* clock_weather_icon_ = nullptr;
     lv_obj_t* clock_temp_label_ = nullptr;
@@ -69,10 +80,28 @@ private:
     int clock_battery_level_ = -1;
     bool clock_battery_charging_ = false;
     bool clock_night_ = false;  // 22:00 to 06:00: the warm night colors
-    std::atomic<bool> clock_visible_{false};
+    std::atomic<bool> clock_visible_{false};  // the clock, the player or a page
     std::atomic<int64_t> clock_held_until_us_{0};
     bool clock_paused_gif_ = false;
     int clock_minute_ = -1;
+
+    static constexpr int kFirstPage = -1;
+    static constexpr int kHomePage = 0;
+    static constexpr int kLastPage = 2;
+    static constexpr int kPageCount = kLastPage - kFirstPage + 1;
+    static constexpr int kNoPage = kLastPage + 1;
+    static constexpr int kDotSize = 5;
+    static constexpr int64_t kPageTimeoutUs = 30 * 1000000;
+    AlarmPage alarm_page_;
+    WeatherPage weather_page_;
+    CalendarPage calendar_page_;
+    ClockPage* shown_page_ = nullptr;
+    int page_ = kHomePage;
+    std::atomic<int64_t> page_until_us_{0};
+    lv_obj_t* dots_box_ = nullptr;
+    lv_obj_t* dots_[kPageCount] = {};
+    std::array<lv_color_t, 2> dot_colors_ = {};  // this page, the others
+    int dots_page_ = kNoPage;                    // the page the dots show
 
     static constexpr int kMediaBars = 16;
     lv_obj_t* media_box_ = nullptr;
@@ -95,6 +124,9 @@ private:
     bool ChatAreaEmpty();
     void RefreshIdleClock(bool force = false);
     void RefreshClockHeader();
+    void SetupPages();
+    ClockPage* PageAt(int index);
+    void ShowDots(bool show);
     void SetupMediaUI();
     void ShowMedia(bool show);
     void UpdateMediaTimer();

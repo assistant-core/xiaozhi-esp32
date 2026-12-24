@@ -11,7 +11,8 @@
 #include <mutex>
 #include <string>
 
-// Current weather for the idle clock, from Open-Meteo (CC BY 4.0, no key).
+// The weather now and in the next days, for the idle clock and the weather
+// page, from Open-Meteo (CC BY 4.0, no key).
 //
 // The place is a city the owner set (looked up with Open-Meteo geocoding) or,
 // with no city set, the device's internet address (ipinfo.io), refreshed once
@@ -24,6 +25,15 @@
 // handshake at 40 MHz, and a conversation is never slowed. Kick() asks for a
 // fetch now if one is due, for when the clock comes back into view.
 struct WeatherReading {
+    static constexpr int kNextDays = 3;
+    struct Day {
+        bool valid = false;
+        int weekday = 0;  // 0 is Sunday
+        int high_c = 0;
+        int low_c = 0;
+        int wmo_code = 0;
+    };
+
     std::string place;  // as Open-Meteo names it, in the UI language
     int temp_c = 0;     // rounded
     int high_c = 0;
@@ -32,6 +42,7 @@ struct WeatherReading {
     int rain_pct = -1;  // today's highest chance of rain, -1 if unknown
     int wmo_code = 0;
     bool is_day = true;
+    Day next_days[kNextDays];  // from tomorrow on
 };
 
 class WeatherService {

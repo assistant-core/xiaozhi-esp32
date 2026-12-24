@@ -93,14 +93,64 @@ std::string FormatCoordinate(double value) {
     return text;
 }
 
-// The first number of an array member of daily, such as daily.temperature_2m_max[0].
-bool FirstDaily(cJSON* daily, const char* name, double* out) {
-    cJSON* values = cJSON_GetObjectItem(daily, name);
-    cJSON* first = cJSON_IsArray(values) ? cJSON_GetArrayItem(values, 0) : nullptr;
-    if (!cJSON_IsNumber(first)) {
+// Number index of an array member of daily, such as daily.temperature_2m_max[0].
+bool DailyNumber(cJSON* daily, const char* name, int index, int* out) {
+    cJSON* values = daily != nullptr ? cJSON_GetObjectItem(daily, name) : nullptr;
+    cJSON* value = cJSON_IsArray(values) ? cJSON_GetArrayItem(values, index) : nullptr;
+    if (!cJSON_IsNumber(value)) {
         return false;
     }
-    *out = first->valuedouble;
+    *out = static_cast<int>(lround(value->valuedouble));
+    return true;
+}
+
+// The weekday of "2026-12-24", 0 for Sunday; -1 if it is not a date. From the
+// forecast and not the clock: a reading can outlive midnight.
+int WeekdayOf(const char* date) {
+    int year = 0;
+    int month = 0;
+    int day = 0;
+    if (date == nullptr || sscanf(date, "%d-%d-%d", &year, &month, &day) != 3 || month < 1 ||
+        month > 12) {
+        return -1;
+    }
+    static constexpr int kOffsets[] = {0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4};
+    if (month < 3) {
+        year--;
+    }
+    return (year + year / 4 - year / 100 + year / 400 + kOffsets[month - 1] + day) % 7;
+}
+
+bool ParseForecast(const std::string& body, WeatherReading* reading) {
+    JsonPtr root(cJSON_Parse(body.c_str()));
+    cJSON* current = root ? cJSON_GetObjectItem(root.get(), "current") : nullptr;
+    cJSON* temp = current ? cJSON_GetObjectItem(current, "temperature_2m") : nullptr;
+    cJSON* code = current ? cJSON_GetObjectItem(current, "weather_code") : nullptr;
+    cJSON* is_day = current ? cJSON_GetObjectItem(current, "is_day") : nullptr;
+    if (!cJSON_IsNumber(temp) || !cJSON_IsNumber(code)) {
+        ESP_LOGW(TAG, "Forecast without current weather");
+        return false;
+    }
+    reading->temp_c = static_cast<int>(lround(temp->valuedouble));
+    reading->wmo_code = code->valueint;
+    reading->is_day = !cJSON_IsNumber(is_day) || is_day->valueint != 0;
+
+    cJSON* daily = cJSON_GetObjectItem(root.get(), "daily");
+    reading->has_range = DailyNumber(daily, "temperature_2m_max", 0, &reading->high_c) &&
+                         DailyNumber(daily, "temperature_2m_min", 0, &reading->low_c);
+    if (!DailyNumber(daily, "precipitation_probability_max", 0, &reading->rain_pct)) {
+        reading->rain_pct = -1;
+    }
+    cJSON* dates = daily != nullptr ? cJSON_GetObjectItem(daily, "time") : nullptr;
+    for (int i = 0; i < WeatherReading::kNextDays; i++) {
+        auto& day = reading->next_days[i];
+        cJSON* date = cJSON_IsArray(dates) ? cJSON_GetArrayItem(dates, i + 1) : nullptr;
+        day.weekday = WeekdayOf(cJSON_IsString(date) ? date->valuestring : nullptr);
+        day.valid = day.weekday >= 0 &&
+                    DailyNumber(daily, "temperature_2m_max", i + 1, &day.high_c) &&
+                    DailyNumber(daily, "temperature_2m_min", i + 1, &day.low_c) &&
+                    DailyNumber(daily, "weather_code", i + 1, &day.wmo_code);
+    }
     return true;
 }
 
@@ -387,34 +437,8 @@ bool WeatherService::FetchForecast(const Place& place, WeatherReading* reading) 
                             "&longitude=" + place.longitude +
                             "&current=temperature_2m,weather_code,is_day"
                             "&daily=temperature_2m_max,temperature_2m_min,"
-                            "precipitation_probability_max"
-                            "&forecast_days=1&timezone=auto";
-    if (!HttpGet(url, &body)) {
-        return false;
-    }
-    JsonPtr root(cJSON_Parse(body.c_str()));
-    cJSON* current = root ? cJSON_GetObjectItem(root.get(), "current") : nullptr;
-    cJSON* temp = current ? cJSON_GetObjectItem(current, "temperature_2m") : nullptr;
-    cJSON* code = current ? cJSON_GetObjectItem(current, "weather_code") : nullptr;
-    cJSON* is_day = current ? cJSON_GetObjectItem(current, "is_day") : nullptr;
-    if (!cJSON_IsNumber(temp) || !cJSON_IsNumber(code)) {
-        ESP_LOGW(TAG, "Forecast without current weather");
-        return false;
-    }
-    reading->temp_c = static_cast<int>(lround(temp->valuedouble));
-    reading->wmo_code = code->valueint;
-    reading->is_day = !cJSON_IsNumber(is_day) || is_day->valueint != 0;
-
-    cJSON* daily = cJSON_GetObjectItem(root.get(), "daily");
-    double high = 0;
-    double low = 0;
-    double rain = 0;
-    reading->has_range = daily != nullptr && FirstDaily(daily, "temperature_2m_max", &high) &&
-                         FirstDaily(daily, "temperature_2m_min", &low);
-    reading->high_c = static_cast<int>(lround(high));
-    reading->low_c = static_cast<int>(lround(low));
-    reading->rain_pct = daily != nullptr && FirstDaily(daily, "precipitation_probability_max", &rain)
-                            ? static_cast<int>(lround(rain))
-                            : -1;
-    return true;
+                            "precipitation_probability_max,weather_code"
+                            "&forecast_days=" +
+                            std::to_string(1 + WeatherReading::kNextDays) + "&timezone=auto";
+    return HttpGet(url, &body) && ParseForecast(body, reading);
 }

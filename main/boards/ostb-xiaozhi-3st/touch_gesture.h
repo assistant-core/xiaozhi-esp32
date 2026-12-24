@@ -2,10 +2,13 @@
 #define TOUCH_GESTURE_H
 
 #include <cstdint>
+#include <cstdlib>
 
-// Turns the polled touch state into gestures: a double tap, and a hold that
-// starts and ends. A touch that only woke the screen or silenced an alarm is
-// neither a tap nor a hold.
+// Turns the polled touch state into gestures: a double tap, a hold that starts
+// and ends, and a swipe to the left or right. A touch that only woke the
+// screen or silenced an alarm is none of them. A finger that moves is not
+// tapping or holding: two quick swipes are no double tap, and a slow swipe does
+// not open the microphone. Once a hold has started, moving does not end it.
 class TouchGesture {
 public:
     static constexpr int64_t kTapMaxUs = 300 * 1000;        // longer is not a tap
@@ -13,16 +16,21 @@ public:
     static constexpr int64_t kHoldUs = 500 * 1000;
     // A release the controller never reports must not keep the microphone open.
     static constexpr int64_t kHoldMaxUs = 60 * 1000 * 1000;
+    static constexpr int kMovedPx = 20;  // a resting finger wanders less
+    static constexpr int kSwipePx = 45;  // of a 296 px wide screen
 
-    enum class Event { kNone, kPress, kDoubleTap, kHoldStart, kHoldEnd };
+    enum class Event { kNone, kPress, kDoubleTap, kHoldStart, kHoldEnd, kSwipeLeft, kSwipeRight };
 
-    // Call on every poll. After kPress, call IgnorePress() if the touch was
-    // used up by waking the device.
-    Event Update(bool touched, int64_t now_us) {
+    // Call on every poll; x and y count only while touched. After kPress, call
+    // IgnorePress() if the touch was used up by waking the device.
+    Event Update(bool touched, int64_t now_us, int x = 0, int y = 0) {
         if (touched && !touched_) {
             touched_ = true;
             ignored_ = false;
+            moved_ = false;
             press_us_ = now_us;
+            press_x_ = x;
+            press_y_ = y;
             return Event::kPress;
         }
         if (touched) {
@@ -30,7 +38,20 @@ public:
                 holding_ = false;
                 return Event::kHoldEnd;
             }
-            if (!holding_ && !ignored_ && now_us - press_us_ >= kHoldUs) {
+            if (holding_ || ignored_) {
+                return Event::kNone;
+            }
+            const int dx = x - press_x_;
+            const int dy = y - press_y_;
+            if (std::abs(dx) >= kMovedPx || std::abs(dy) >= kMovedPx) {
+                moved_ = true;
+            }
+            // Clearly sideways: at least 1.5 times as far as up or down.
+            if (std::abs(dx) >= kSwipePx && 2 * std::abs(dx) >= 3 * std::abs(dy)) {
+                ignored_ = true;  // one swipe per touch
+                return dx < 0 ? Event::kSwipeLeft : Event::kSwipeRight;
+            }
+            if (!moved_ && now_us - press_us_ >= kHoldUs) {
                 holding_ = true;
                 ignored_ = true;  // one hold per touch
                 tap_release_us_ = 0;
@@ -46,7 +67,7 @@ public:
             holding_ = false;
             return Event::kHoldEnd;
         }
-        if (ignored_ || now_us - press_us_ > kTapMaxUs) {
+        if (ignored_ || moved_ || now_us - press_us_ > kTapMaxUs) {
             tap_release_us_ = 0;
         } else if (tap_release_us_ != 0 && press_us_ - tap_release_us_ <= kDoubleTapGapUs) {
             tap_release_us_ = 0;
@@ -63,6 +84,9 @@ private:
     bool touched_ = false;
     bool ignored_ = false;
     bool holding_ = false;
+    bool moved_ = false;
+    int press_x_ = 0;
+    int press_y_ = 0;
     int64_t press_us_ = 0;
     int64_t tap_release_us_ = 0;  // a first tap waiting for its second, or 0
 };
