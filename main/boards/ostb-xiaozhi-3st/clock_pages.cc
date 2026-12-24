@@ -251,11 +251,24 @@ void WeatherPage::SetPalette(const ClockPalette& palette) {
 void WeatherPage::Refresh() {
     static_assert(std::size(decltype(day_){}) == WeatherReading::kNextDays);
     WeatherReading reading;
-    const bool have = WeatherService::GetInstance().GetReading(&reading);
+    WeatherService::Missing missing{};
+    const bool have = WeatherService::GetInstance().GetReading(&reading, &missing);
     SetHidden(now_, !have);
     SetHidden(days_, !have);
     if (!have) {
-        SetText(place_, kVietnamese ? "Chưa có tin thời tiết" : "No weather yet");
+        switch (missing) {
+            case WeatherService::Missing::kForecast:
+                SetText(place_, kVietnamese ? "Chưa có tin thời tiết" : "No weather yet");
+                break;
+            case WeatherService::Missing::kPlace:
+                SetText(place_, kVietnamese ? "Chưa rõ thành phố.\nHãy nói: đặt thời tiết ở Đà Nẵng"
+                                            : "City unknown.\nSay: set the weather to Da Nang");
+                break;
+            case WeatherService::Missing::kCity:
+                SetText(place_, (kVietnamese ? "Không tìm thấy " : "Cannot find ") +
+                                    WeatherService::GetInstance().GetCity());
+                break;
+        }
         return;
     }
     SetText(place_, reading.place);

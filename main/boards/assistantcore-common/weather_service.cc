@@ -3,6 +3,7 @@
 #include "assets/lang_config.h"
 #include "board.h"
 #include "settings.h"
+#include "vietnam_cities.h"
 
 #include <cJSON.h>
 #include <esp_log.h>
@@ -165,6 +166,7 @@ void WeatherService::Start(Config config) {
         Settings settings("weather");
         std::lock_guard<std::mutex> lock(mutex_);
         city_ = settings.GetString("city");
+        place_valid_ = LoadPlace(&place_);
     }
     // TLS needs the stack. It stays in internal RAM: NVS reads run on it.
     xTaskCreate(TaskEntry, "weather", 8192, this, 2, &task_);
@@ -176,9 +178,12 @@ void WeatherService::Kick() {
     }
 }
 
-bool WeatherService::GetReading(WeatherReading* out) {
+bool WeatherService::GetReading(WeatherReading* out, Missing* missing) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!reading_valid_ || esp_timer_get_time() - fetched_us_ > kStaleUs) {
+        if (missing != nullptr) {
+            *missing = missing_;
+        }
         return false;
     }
     *out = reading_;
@@ -190,30 +195,58 @@ std::string WeatherService::GetCity() {
     return city_;
 }
 
-void WeatherService::SetCity(const std::string& city) {
-    std::string trimmed = TruncateUtf8(city, kCityMax);
+std::string WeatherService::SetCity(const std::string& city) {
+    const VietnamCity* known = FindVietnamCity(city);
+    const std::string name = known != nullptr ? known->name : TruncateUtf8(city, kCityMax);
     {
+        // The weather task saves places under the same lock, so the place of
+        // the old city cannot land after this.
+        std::lock_guard<std::mutex> lock(mutex_);
         Settings settings("weather", true);
-        if (trimmed.empty()) {
+        settings.EraseKey("place");
+        if (name.empty()) {
             settings.EraseKey("city");
         } else {
-            settings.SetString("city", trimmed);
+            settings.SetString("city", name);
         }
-    }
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        city_ = trimmed;
+        city_ = name;
         generation_++;
         place_valid_ = false;
+        relocate_us_ = 0;
+        missing_ = Missing::kForecast;
         reading_valid_ = false;
         next_us_ = 0;
         fails_ = 0;
     }
-    ESP_LOGI(TAG, "City: %s", trimmed.empty() ? "(by internet address)" : trimmed.c_str());
+    ESP_LOGI(TAG, "City: %s", name.empty() ? "(by internet address)" : name.c_str());
     if (config_.on_update) {
         config_.on_update();
     }
     Kick();
+    return known != nullptr ? name : "";
+}
+
+// Kept as "latitude,longitude,name".
+bool WeatherService::LoadPlace(Place* place) {
+    Settings settings("weather");
+    const std::string saved = settings.GetString("place");
+    const size_t first = saved.find(',');
+    const size_t second = first == std::string::npos ? first : saved.find(',', first + 1);
+    if (second == std::string::npos) {
+        return false;
+    }
+    place->latitude = saved.substr(0, first);
+    place->longitude = saved.substr(first + 1, second - first - 1);
+    place->name = saved.substr(second + 1);
+    return true;
+}
+
+void WeatherService::SavePlace(const Place& place) {
+    const std::string value = place.latitude + "," + place.longitude + "," + place.name;
+    Settings settings("weather", true);
+    if (settings.GetString("place") != value) {
+        settings.SetString("place", value);
+    }
 }
 
 weather_icon_t WeatherService::IconFor(int wmo_code, bool is_day) {
@@ -277,43 +310,52 @@ void WeatherService::Cycle() {
     const int64_t now = esp_timer_get_time();
     Place place;
     bool have_place;
+    bool locate;
     uint32_t generation;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         generation = generation_;
-        have_place = place_valid_ && (!place_.by_ip || now - place_.located_us < kIpPlaceRefreshUs);
         place = place_;
+        have_place = place_valid_;
+        locate = !have_place || (city_.empty() && now >= relocate_us_);
     }
 
-    bool keep_place = false;
-    if (!have_place) {
+    if (locate) {
+        Place found;
         bool not_found = false;
-        if (Locate(&place, &not_found)) {
-            keep_place = true;
-        } else if (!GetCity().empty()) {
-            // An unknown city stays unknown until the owner changes it.
-            Fail(generation, not_found);
+        const bool located = Locate(&found, &not_found);
+        if (!located && !have_place) {
+            Fail(generation, not_found           ? Missing::kCity
+                             : GetCity().empty() ? Missing::kPlace
+                                                 : Missing::kForecast);
             return;
+        }
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (generation != generation_) {
+            return;  // the city changed meanwhile: look the new one up now
+        }
+        if (located) {
+            place = found;
+            place_ = found;
+            place_valid_ = true;
+            missing_ = Missing::kForecast;
+            relocate_us_ = now + kIpPlaceRefreshUs;
+            SavePlace(found);
         } else {
-            ESP_LOGW(TAG, "No place by internet address: Hà Nội for now");
-            place = Place{kVietnamese ? "Hà Nội" : "Hanoi", "21.0245", "105.8412", true, now};
+            ESP_LOGW(TAG, "No place by internet address: still %s", place.name.c_str());
+            relocate_us_ = now + kIntervalUs;
         }
     }
 
-    // A conversation may have started while locating: keep the place and
-    // leave the forecast for when the device is idle again.
+    // A conversation may have started while locating: leave the forecast for
+    // when the device is idle again. next_us_ is still due.
     if (config_.can_fetch && !config_.can_fetch()) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (keep_place && generation == generation_) {
-            place_ = place;
-            place_valid_ = true;
-        }
-        return;  // next_us_ is still due, so the next idle check fetches
+        return;
     }
 
     WeatherReading reading;
     if (!FetchForecast(place, &reading)) {
-        Fail(generation, false);
+        Fail(generation, Missing::kForecast);
         return;
     }
     reading.place = place.name;
@@ -323,10 +365,6 @@ void WeatherService::Cycle() {
         std::lock_guard<std::mutex> lock(mutex_);
         if (generation != generation_) {
             return;  // the city changed meanwhile: this reading is for the old one
-        }
-        if (keep_place) {
-            place_ = place;
-            place_valid_ = true;
         }
         reading_ = reading;
         reading_valid_ = true;
@@ -339,19 +377,27 @@ void WeatherService::Cycle() {
     }
 }
 
-void WeatherService::Fail(uint32_t generation, bool wait_full_interval) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (generation != generation_) {
-        return;  // the city changed meanwhile: look the new one up now
+void WeatherService::Fail(uint32_t generation, Missing missing) {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (generation != generation_) {
+            return;  // the city changed meanwhile: look the new one up now
+        }
+        missing_ = missing;
+        fails_++;
+        int64_t delay = kIntervalUs;
+        // An unknown city stays unknown until the owner changes it.
+        if (missing != Missing::kCity && fails_ <= 8) {
+            const int64_t backoff = kFirstRetryUs << (fails_ - 1);
+            delay = backoff < delay ? backoff : delay;
+        }
+        next_us_ = esp_timer_get_time() + delay;
+        ESP_LOGW(TAG, "Fetch failed (%d in a row), next try in %lld min", fails_,
+                 delay / kMinuteUs);
     }
-    fails_++;
-    int64_t delay = kIntervalUs;
-    if (!wait_full_interval && fails_ <= 8) {
-        const int64_t backoff = kFirstRetryUs << (fails_ - 1);
-        delay = backoff < delay ? backoff : delay;
+    if (config_.on_update) {
+        config_.on_update();  // the weather page says what is missing
     }
-    next_us_ = esp_timer_get_time() + delay;
-    ESP_LOGW(TAG, "Fetch failed (%d in a row), next try in %lld min", fails_, delay / kMinuteUs);
 }
 
 bool WeatherService::Locate(Place* place, bool* not_found) {
@@ -363,6 +409,10 @@ bool WeatherService::Locate(Place* place, bool* not_found) {
 }
 
 bool WeatherService::LocateCity(const std::string& city, Place* place, bool* not_found) {
+    if (const VietnamCity* known = FindVietnamCity(city)) {
+        *place = Place{known->name, known->latitude, known->longitude};
+        return true;
+    }
     std::string body;
     const std::string url = "https://geocoding-api.open-meteo.com/v1/search?name=" +
                             UrlEncode(city) + "&count=1&format=json&language=" + kLanguage;
@@ -375,16 +425,20 @@ bool WeatherService::LocateCity(const std::string& city, Place* place, bool* not
     cJSON* name = first ? cJSON_GetObjectItem(first, "name") : nullptr;
     cJSON* latitude = first ? cJSON_GetObjectItem(first, "latitude") : nullptr;
     cJSON* longitude = first ? cJSON_GetObjectItem(first, "longitude") : nullptr;
+    cJSON* code = first ? cJSON_GetObjectItem(first, "country_code") : nullptr;
+    cJSON* country = first ? cJSON_GetObjectItem(first, "country") : nullptr;
     if (!cJSON_IsString(name) || !cJSON_IsNumber(latitude) || !cJSON_IsNumber(longitude)) {
         ESP_LOGW(TAG, "City not found: %s", city.c_str());
         *not_found = root != nullptr;
         return false;
     }
     place->name = name->valuestring;
+    // Abroad with the country, so a namesake shows as one.
+    if (cJSON_IsString(code) && strcmp(code->valuestring, "VN") != 0 && cJSON_IsString(country)) {
+        place->name += std::string(", ") + country->valuestring;
+    }
     place->latitude = FormatCoordinate(latitude->valuedouble);
     place->longitude = FormatCoordinate(longitude->valuedouble);
-    place->by_ip = false;
-    place->located_us = esp_timer_get_time();
     return true;
 }
 
@@ -412,8 +466,6 @@ bool WeatherService::LocateByIp(Place* place) {
     place->latitude = std::string(loc_text.substr(0, comma));
     place->longitude = std::string(loc_text.substr(comma + 1));
     place->name = city->valuestring;
-    place->by_ip = true;
-    place->located_us = esp_timer_get_time();
 
     const std::string url = "https://geocoding-api.open-meteo.com/v1/search?name=" +
                             UrlEncode(place->name) + "&count=1&format=json&language=" + kLanguage;

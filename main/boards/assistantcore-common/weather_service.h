@@ -14,11 +14,13 @@
 // The weather now and in the next days, for the idle clock and the weather
 // page, from Open-Meteo (CC BY 4.0, no key).
 //
-// The place is a city the owner set (looked up with Open-Meteo geocoding) or,
-// with no city set, the device's internet address (ipinfo.io), refreshed once
-// a day. Hà Nội stands in when neither works. The forecast is fetched once an
-// hour; a failure retries after 1, 2, 4 ... minutes, up to the hour. A
-// reading older than three hours is not shown.
+// The place is a city the owner set (from the list in vietnam_cities.h, or else
+// looked up with Open-Meteo geocoding) or, with no city set, the device's
+// internet address (ipinfo.io), refreshed once a day. The last place found is
+// kept in NVS and stands in when the lookup fails. With no place at all there
+// is no weather: another city's would pass for the right one. The forecast is
+// fetched once an hour; a failure retries after 1, 2, 4 ... minutes, up to the
+// hour. A reading older than three hours is not shown.
 //
 // Fetches run on their own task, and only when can_fetch says so: the board
 // passes "screen on and idle", so a screen nobody sees costs no TLS
@@ -63,12 +65,20 @@ public:
     void Start(Config config);
     void Kick();
 
-    // False with no reading, or one too old to show.
-    bool GetReading(WeatherReading* out);
+    enum class Missing {
+        kForecast,  // not fetched yet, or the fetch failed
+        kPlace,     // no city set, and the internet address gave no place
+        kCity,      // no place has the name the owner set
+    };
 
-    // The city the owner set, or "" to locate by internet address.
+    // False with no reading, or one too old to show; missing then says why.
+    bool GetReading(WeatherReading* out, Missing* missing = nullptr);
+
+    // The city the owner set, or "" to locate by internet address. SetCity
+    // returns the name of the city if it is on the list; any other is looked
+    // up later, on the weather task.
     std::string GetCity();
-    void SetCity(const std::string& city);
+    std::string SetCity(const std::string& city);
 
     static weather_icon_t IconFor(int wmo_code, bool is_day);
 
@@ -79,8 +89,6 @@ private:
         std::string name;
         std::string latitude;
         std::string longitude;
-        bool by_ip = false;
-        int64_t located_us = 0;
     };
 
     Config config_;
@@ -91,6 +99,8 @@ private:
     uint32_t generation_ = 0;  // bumped when the city changes
     bool place_valid_ = false;
     Place place_;
+    int64_t relocate_us_ = 0;  // when to look the internet address up again
+    Missing missing_ = Missing::kForecast;
     bool reading_valid_ = false;
     WeatherReading reading_;
     int64_t fetched_us_ = 0;
@@ -104,7 +114,9 @@ private:
     bool LocateCity(const std::string& city, Place* place, bool* not_found);
     bool LocateByIp(Place* place);
     bool FetchForecast(const Place& place, WeatherReading* reading);
-    void Fail(uint32_t generation, bool wait_full_interval);
+    void Fail(uint32_t generation, Missing missing);
+    static bool LoadPlace(Place* place);
+    static void SavePlace(const Place& place);
 };
 
 #endif  // WEATHER_SERVICE_H

@@ -233,12 +233,25 @@ private:
 
         McpServer::GetInstance().AddTool(
             "self.weather.set_city",
-            "Set the city whose weather the idle clock shows, for example \"Đà Nẵng\". "
-            "An empty city goes back to finding the place from the device's internet address.",
+            "Set the city whose weather the idle clock shows. Give the full official name, for "
+            "example \"Đà Nẵng\" or \"Thành phố Hồ Chí Minh\"; for a ward, a district or a small "
+            "town, give its province instead. An empty city goes back to finding the place from "
+            "the device's internet address. Tell the user the place in the result.",
             PropertyList({Property("city", kPropertyTypeString, std::string(""))}),
-            [](const PropertyList& properties) -> ReturnValue {
-                WeatherService::GetInstance().SetCity(properties["city"].value<std::string>());
-                return true;
+            [](const PropertyList& properties) -> ToolResult {
+                const std::string city = properties["city"].value<std::string>();
+                const std::string found = WeatherService::GetInstance().SetCity(city);
+                if (!found.empty()) {
+                    return "The clock now shows the weather in " + found + ".";
+                }
+                if (city.empty()) {
+                    return "No city is set. The device finds the place from its internet address, "
+                           "which can be the wrong city.";
+                }
+                return "\"" + city +
+                       "\" is not on the device's list of Vietnamese cities. It is looked up online "
+                       "after this conversation, and may not be found or may be another place of "
+                       "that name: the weather page shows which one.";
             });
     }
 
