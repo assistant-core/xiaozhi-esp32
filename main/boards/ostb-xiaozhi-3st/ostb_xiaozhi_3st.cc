@@ -29,6 +29,7 @@
 #include <esp_timer.h>
 
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -222,7 +223,7 @@ private:
             // board on a desk keeps listening for the wake word.
             .keep_awake =
                 [this]() {
-                    return external_power_.connected() || MediaPlayer::GetInstance().IsActive();
+                    return external_power_.connected() || MediaPlayer::GetInstance().NeedsPower();
                 },
         });
     }
@@ -238,7 +239,7 @@ private:
                 },
             .on_change =
                 [this]() {
-                    if (!MediaPlayer::GetInstance().IsActive()) {
+                    if (!MediaPlayer::GetInstance().NeedsPower()) {
                         power_->KeepAwakeEnded();
                     }
                     display_->RefreshMedia();
@@ -317,17 +318,44 @@ private:
     // Push to talk leaves the device idle between letting go and the reply.
     // Neither music nor the clock must come back in between.
     static constexpr int64_t kReplyWaitUs = 15 * 1000000;
+    static constexpr int64_t kTouchTooLateUs = 1500 * 1000;
     // The last word often ends as the finger lifts.
     static constexpr int kHoldTailMs = 200;
     std::atomic<int64_t> awaiting_reply_until_us_{0};
 
     bool AwaitingReply() const { return esp_timer_get_time() < awaiting_reply_until_us_.load(); }
 
+    // On the main task, unless it was busy for long, as when the network is
+    // gone: touches made meanwhile would all come at once, long after.
+    static void ScheduleTouch(std::function<void()> action) {
+        Application::GetInstance().Schedule(
+            [action = std::move(action), touched_us = esp_timer_get_time()]() {
+                if (esp_timer_get_time() - touched_us > kTouchTooLateUs) {
+                    ESP_LOGW(TAG, "Touch dropped: the main task was busy");
+                    return;
+                }
+                action();
+            });
+    }
+
+    static void PressPlayerButton(PlayerScreen::Button button) {
+        using Button = PlayerScreen::Button;
+        auto& player = MediaPlayer::GetInstance();
+        switch (button) {
+            case Button::kPrevious: SkipMedia(-1); break;
+            case Button::kPause: player.SetPaused(!player.GetStatus().user_paused); break;
+            case Button::kNext: SkipMedia(1); break;
+            case Button::kStop: player.Stop(); break;
+            case Button::kNone: break;
+        }
+    }
+
     // A touch wakes the screen or silences an alarm. A double tap starts or
     // stops a chat. Holding the screen is push to talk: the assistant answers
     // when it is let go. A swipe sideways closes the message on the idle screen
-    // or turns its page; up or down shows more of a page. A single tap does nothing more, and neither does the touch that
-    // woke the screen.
+    // or turns its page; up or down shows more of a page. A single tap works the
+    // player's buttons and does nothing elsewhere, and neither does the touch
+    // that woke the screen.
     static void touchpad_daemon(void *param) {
         vTaskDelay(pdMS_TO_TICKS(2000));
         auto &board = (OstbXiaozhi3stBoard&)Board::GetInstance();
@@ -389,9 +417,27 @@ private:
                 case TouchGesture::Event::kSwipeDown:
                     app.Schedule([&board]() { board.display_->Scroll(-1); });
                     break;
+                case TouchGesture::Event::kTap: {
+                    const auto button = board.display_->PlayerButtonAt(x, y);
+                    if (MediaPlayer::GetInstance().IsActive()) {
+                        ESP_LOGI(TAG, "Tap at %d,%d: player button %d", x, y,
+                                 static_cast<int>(button));
+                    }
+                    if (button != PlayerScreen::Button::kNone) {
+                        gesture.UseTap();  // two quick taps skip twice
+                        ScheduleTouch([&board, button]() {
+                            PressPlayerButton(button);
+                            board.display_->FlashPlayerButton(button);
+                        });
+                    }
+                    break;
+                }
                 case TouchGesture::Event::kDoubleTap:
                     ESP_LOGI(TAG, "Double tap: toggle chat");
-                    app.ToggleChatState();
+                    // It also gives up on the reply to a hold, so music goes on.
+                    board.awaiting_reply_until_us_ = 0;
+                    board.display_->HoldClock(0);
+                    ScheduleTouch([&app]() { app.ToggleChatState(); });
                     break;
                 case TouchGesture::Event::kHoldStart:
                     talking = app.CanPushToTalk();

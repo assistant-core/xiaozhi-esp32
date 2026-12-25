@@ -55,22 +55,30 @@ int main() {
         TouchGesture g;
         CHECK(g.Update(false, 0) == E::kNone);
         CHECK(g.Update(true, 100 * ms) == E::kPress);
-        CHECK(g.Update(false, 200 * ms) == E::kNone);
+        CHECK(g.Update(false, 200 * ms) == E::kTap);
         CHECK(g.Update(true, 400 * ms) == E::kPress);
         CHECK(g.Update(false, 500 * ms) == E::kDoubleTap);
         // A third tap starts over.
         CHECK(g.Update(true, 600 * ms) == E::kPress);
-        CHECK(g.Update(false, 700 * ms) == E::kNone);
+        CHECK(g.Update(false, 700 * ms) == E::kTap);
     }
     {   // Two slow taps, and a press too long for a tap but too short for a hold
         TouchGesture g;
         g.Update(true, 0); g.Update(false, 100 * ms);
         g.Update(true, 600 * ms);
-        CHECK(g.Update(false, 700 * ms) == E::kNone);
+        CHECK(g.Update(false, 700 * ms) == E::kTap);
         g.Update(true, 800 * ms);
-        CHECK(g.Update(false, 1200 * ms) == E::kNone);
+        CHECK(g.Update(false, 1200 * ms) == E::kTap);
         g.Update(true, 1300 * ms);
-        CHECK(g.Update(false, 1400 * ms) == E::kNone);
+        CHECK(g.Update(false, 1400 * ms) == E::kTap);
+    }
+    {   // Quick taps on a button are taps each, never a double tap
+        TouchGesture g;
+        for (int t = 0; t < 1000; t += 200) {
+            CHECK(g.Update(true, t * ms) == E::kPress);
+            CHECK(g.Update(false, (t + 100) * ms) == E::kTap);
+            g.UseTap();
+        }
     }
     {   // Hold, once per touch, and a tap after it is a first tap
         TouchGesture g;
@@ -80,7 +88,7 @@ int main() {
         CHECK(g.Update(true, 5000 * ms) == E::kNone);
         CHECK(g.Update(false, 5050 * ms) == E::kHoldEnd);
         g.Update(true, 5100 * ms);
-        CHECK(g.Update(false, 5200 * ms) == E::kNone);
+        CHECK(g.Update(false, 5200 * ms) == E::kTap);
     }
     {   // The controller never reports the release
         TouchGesture g;
@@ -97,7 +105,7 @@ int main() {
         CHECK(g.Update(false, 2050 * ms) == E::kNone);
         g.Update(true, 2100 * ms); g.IgnorePress(); g.Update(false, 2150 * ms);
         g.Update(true, 2250 * ms);
-        CHECK(g.Update(false, 2300 * ms) == E::kNone);  // the first tap that counts
+        CHECK(g.Update(false, 2300 * ms) == E::kTap);  // the first tap that counts
     }
     // One touch from x to x + dx, y + dy in ms_long, polled every 20 ms: what it does.
     auto drag = [&](TouchGesture& g, int64_t start, int ms_long, int dx, int dy) {
@@ -115,6 +123,7 @@ int main() {
             }
         }
         switch (g.Update(false, (start + ms_long + 20) * ms)) {
+            case E::kTap: events += 'T'; break;
             case E::kDoubleTap: events += 'D'; break;
             case E::kHoldEnd: events += 'h'; break;
             case E::kNone: break;
@@ -128,7 +137,7 @@ int main() {
         CHECK(drag(g, 200, 100, -100, -10) == "L");
         CHECK(drag(g, 400, 100, 140, 40) == "R");
         // Nor are a swipe and a tap, but two taps after it are.
-        CHECK(drag(g, 600, 60, 3, 0) == "");
+        CHECK(drag(g, 600, 60, 3, 0) == "T");
         CHECK(drag(g, 800, 60, 0, 3) == "D");
     }
     {   // A slow swipe does not open the microphone
@@ -145,7 +154,7 @@ int main() {
         CHECK(drag(g, 0, 100, 10, -100) == "U");
         CHECK(drag(g, 200, 100, -40, 100) == "V");
         CHECK(drag(g, 400, 1000, 0, -90) == "U");
-        CHECK(drag(g, 2000, 60, 0, 3) == "");
+        CHECK(drag(g, 2000, 60, 0, 3) == "T");
     }
     {   // A hold that wanders is a hold, also when it moves far once it talks
         TouchGesture g;

@@ -154,6 +154,11 @@ struct esp_aac_dec_cfg_t { bool aac_plus_enable; };
 inline void esp_aac_dec_register() {}
 ''',
     "impl/esp_mp3_dec.h": "#pragma once\ninline void esp_mp3_dec_register() {}\n",
+    "impl/esp_ts_dec.h": r'''
+#pragma once
+struct esp_ts_dec_cfg_t { bool aac_plus_enable; };
+inline void esp_ts_dec_register() {}
+''',
     # Every 100 bytes of 'F' are a frame: 1152 mono samples at 44.1 kHz, or
     # 1024 at 48 kHz for AAC. Any other byte is a decode error.
     "esp_audio_simple_dec.h": r'''
@@ -162,7 +167,8 @@ inline void esp_aac_dec_register() {}
 #include <cstring>
 enum { ESP_AUDIO_ERR_OK, ESP_AUDIO_ERR_FAIL, ESP_AUDIO_ERR_BUFF_NOT_ENOUGH,
        ESP_AUDIO_ERR_DATA_LACK, ESP_AUDIO_ERR_CONTINUE };
-enum { ESP_AUDIO_SIMPLE_DEC_TYPE_AAC, ESP_AUDIO_SIMPLE_DEC_TYPE_MP3 };
+enum { ESP_AUDIO_SIMPLE_DEC_TYPE_AAC, ESP_AUDIO_SIMPLE_DEC_TYPE_MP3,
+       ESP_AUDIO_SIMPLE_DEC_TYPE_TS };
 struct esp_audio_simple_dec_cfg_t { int dec_type; void* dec_cfg; int cfg_size; };
 struct Decoder { int type; };
 using esp_audio_simple_dec_handle_t = Decoder*;
@@ -230,6 +236,7 @@ struct Application {
 #include <atomic>
 #include <cstring>
 #include <expected>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -248,6 +255,7 @@ struct Page {
     size_t break_at = 0;      // the first request fails after this many bytes
     bool ranges = true;
     int trickle_ms = 0;       // a byte each time
+    std::function<void(Page&)> on_open;  // changes what the next request gets
 };
 struct Request { std::string url; Fields headers; };
 struct Server {
@@ -272,8 +280,10 @@ struct Http {
     bool opened = false, broken = false;
     ~Http() { Close(); }
     void SetTimeout(int) {}
+    void SetKeepAlive(bool) {}
     void SetHeader(const std::string& k, const std::string& v) { headers[k] = v; }
     NetworkResult<> Open(const std::string&, const std::string& url) {
+        Close();  // or a request on the same, kept connection
         auto& server = Server::Get();
         std::lock_guard<std::mutex> lock(server.mutex);
         server.requests.push_back({url, headers});
@@ -284,6 +294,7 @@ struct Http {
             offset = std::stoul(headers["Range"].substr(6));
             status = 206;
         }
+        if (page.on_open) page.on_open(server.pages[url]);
         broken = page.break_at > 0;
         server.pages[url].break_at = 0;
         headers.clear();
@@ -336,6 +347,8 @@ MAIN = r'''
 #define private public
 #include "media_player.h"
 #undef private
+#include "hls_playlist.h"
+#include "podcast_feed.h"
 #include <cstdio>
 #include <cstdlib>
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "line %d: %s\n", __LINE__, #x); _Exit(1); } } while (0)
@@ -417,7 +430,7 @@ int main(int argc, char** argv) {
     } else if (test == "refused" || test == "server_error" || test == "unsupported") {
         if (test == "refused") server.pages[song] = {.status = 404};
         if (test == "server_error") server.pages[song] = {.status = 503};
-        if (test == "unsupported") {
+        if (test == "unsupported") {  // says it is a playlist, and is not
             server.pages[song] = {.headers = {{"Content-Type", "application/vnd.apple.mpegurl"}},
                                   .body = Frames(2000), .endless = true};
         }
@@ -497,6 +510,302 @@ int main(int argc, char** argv) {
         app.state = kDeviceStateListening;  // the reply has played
         CHECK(Eventually([&]() { return app.audio.frames == 2000 && stopped(); }));
         CHECK(app.toggles == 1 && Failures() == 0);  // the dead link is old news
+    } else if (test == "hls_parser") {
+        HlsPlaylist list;
+        CHECK(ParseHlsPlaylist("\xEF\xBB\xBF#EXTM3U\r\n#EXT-X-STREAM-INF:BANDWIDTH=72000\r\n"
+                               "lo.m3u8?a=1\r\n#EXT-X-STREAM-INF:BANDWIDTH=9\r\nhi.m3u8", &list));
+        CHECK(list.variant == "lo.m3u8?a=1" && list.segments.empty());
+        CHECK(ParseHlsPlaylist("#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:5000000000\n"
+                               "#EXT-X-KEY:METHOD=NONE\n#EXTINF:1.984,\n\na.ts\n#EXTINF:2,x\nb.ts\n", &list));
+        CHECK(list.sequence == 5000000000 && list.target_ms == 2000 && !list.ended);
+        CHECK(list.segments == std::vector<std::string>({"a.ts", "b.ts"}));
+        const std::string media = "#EXTM3U\n#EXT-X-TARGETDURATION:2\n";
+        CHECK(ParseHlsPlaylist(media + "a.ts\n#EXT-X-ENDLIST", &list) && list.ended);
+        CHECK(!ParseHlsPlaylist(media + "#EXT-X-KEY:METHOD=AES-128,URI=\"k\"\na.ts\n", &list));
+        CHECK(!ParseHlsPlaylist(media + "#EXT-X-MAP:URI=\"init.mp4\"\na.m4s\n", &list));
+        CHECK(!ParseHlsPlaylist("#EXTM3U\nhttp://a/song.mp3\n", &list));
+        CHECK(!ParseHlsPlaylist("<html>", &list) && !ParseHlsPlaylist("", &list));
+        CHECK(ResolveUrl("http://a/x/list.m3u8?u=/q/r", "s.ts?t=1") == "http://a/x/s.ts?t=1");
+        CHECK(ResolveUrl("http://a/x/list.m3u8", "/s.ts") == "http://a/s.ts");
+        CHECK(ResolveUrl("http://a?u=/q", "s.ts") == "http://a/s.ts");
+    } else if (test.starts_with("hls")) {
+        const std::string master = "http://a/vov.m3u8", dir = "http://cdn/live/";
+        const Fields m3u8 = {{"Content-Type", "application/x-mpegURL"}};
+        const Fields ts = {{"Content-Type", "video/MP2T"}};
+        auto media = [](int first, int count, const std::string& query = "", bool ended = false) {
+            std::string text = "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:" +
+                               std::to_string(first) + "\n";
+            for (int i = first; i < first + count; i++) {
+                text += "#EXTINF:1.0,\n" + std::to_string(i) + ".ts" + query + "\n";
+            }
+            return text + (ended ? "#EXT-X-ENDLIST\n" : "");
+        };
+        auto segments = [&]() {
+            std::string names;
+            for (auto& r : server.Requests()) {
+                auto name = HlsSegmentName(r.url);
+                if (name.ends_with(".ts")) names += name.substr(dir.size(), name.size() - dir.size() - 3) + " ";
+            }
+            return names;
+        };
+        server.pages[master] = {.headers = m3u8, .body = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=72000\n" + dir + "list.m3u8?s=1\n"};
+        for (int i = 0; i < 40; i++) {
+            for (auto q : {"", "?s=1", "?s=2"}) {
+                server.pages[dir + std::to_string(i) + ".ts" + q] = {.headers = ts, .body = Frames(200)};
+            }
+        }
+        auto& list = server.pages[dir + "list.m3u8?s=1"];
+        list = {.headers = m3u8, .body = media(1, 5)};
+        // The window moves on a segment with every request.
+        int first = 1;
+        auto moves = [&](Page& page) { page.body = media(++first, 5); };
+        MediaTrack track{.url = master, .title = "VOV", .live = true};
+
+        if (test == "hls_live") {
+            list.on_open = moves;
+            track.live = false;  // a pasted link: the playlist tells it is live
+            CHECK(player.Play(track));
+            CHECK(Eventually([&]() { return segments().starts_with("3 4 5 6 7 8 "); }));
+            // The host plays faster than live: buffering between two segments.
+            CHECK(!stopped() && player.GetStatus().live && app.audio.frames >= 1000);
+            CHECK(server.Count(master) == 1 && server.open <= 1 && Failures() == 0);
+            player.Stop();
+            CHECK(Eventually([&]() { return server.open == 0 && stopped(); }));
+        } else if (test == "hls_expired") {
+            // The session in the link dies: a new one, numbered anew, goes on
+            // after the last segment.
+            list.on_open = [&](Page& page) { page = {.status = 403}; };
+            server.pages[dir + "list.m3u8?s=2"] = {.headers = m3u8, .body = media(3, 5, "?s=2")};
+            server.pages[master].on_open = [&](Page& page) {
+                page.body = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\n" + dir + "list.m3u8?s=2\n";
+            };
+            CHECK(player.Play(track));
+            CHECK(Eventually([&]() { return segments() == "3 4 5 6 7 "; }));
+            CHECK(server.Count(master) == 2 && !stopped());
+        } else if (test == "hls_missing_segment") {
+            // Gone from the server, and one that breaks off: neither plays twice.
+            server.pages[dir + "4.ts"] = {.status = 404};
+            server.pages[dir + "5.ts"].break_at = 5000;
+            list.on_open = moves;
+            CHECK(player.Play(track));
+            CHECK(Eventually([&]() { return segments().starts_with("3 4 5 6 7 "); }));
+            CHECK(server.Count(master) == 1);
+        } else if (test == "hls_stalled") {
+            // The playlist stops moving: asked again from the start, then given up.
+            CHECK(player.Play(track));
+            CHECK(Eventually([&]() { return stopped() && server.Count(master) > 1; }, 15000));
+            CHECK(segments() == "3 4 5 " && app.audio.frames == 600);
+            CHECK(server.Count(master) == 6 && server.open == 0 && Failures() == 0);
+        } else if (test == "hls_ended") {
+            list.body = media(1, 5, "", true);
+            CHECK(player.Play({.url = master}));
+            CHECK(Eventually([&]() { return app.audio.frames == 1000 && stopped(); }));
+            CHECK(segments() == "1 2 3 4 5 " && !player.GetStatus().live && Failures() == 0);
+        } else if (test == "hls_encrypted") {
+            list.body = "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-KEY:METHOD=AES-128,URI=\"k\"\n1.ts\n";
+            CHECK(player.Play(track));
+            CHECK(Eventually([&]() { return Failures() == 1; }));
+            CHECK(failed[0] == "VOV" && server.Requests().size() == 2);
+        } else if (test == "hls_rejoin") {
+            list.on_open = moves;
+            CHECK(player.Play(track));
+            CHECK(Eventually([&]() { return app.audio.frames > 100; }));
+            app.state = kDeviceStateListening;
+            CHECK(Eventually([&]() { return player.state() == MediaState::kPaused; }));
+            vTaskDelay(150);
+            app.state = kDeviceStateIdle;
+            CHECK(Eventually([&]() { return server.Count(master) == 2; }));
+            CHECK(Eventually([&]() { return player.state() == MediaState::kPlaying; }));
+        } else {
+            CHECK(false);
+        }
+    } else if (test == "feed_parser") {
+        CHECK(XmlText(" <![CDATA[ Tin &amp; b\u00e0n ]]>\n") == "Tin & b\u00e0n");
+        CHECK(XmlText("&quot;A&quot; &#39;b&#x27; &#7841; &#128512; R&D; &;") ==
+              "\"A\" 'b' \u1ea1 \U0001F600 R&D; &;");
+        PodcastEpisode e;
+        std::string text = "<rss><channel><title>Show</title><itunes:x/><item ><itunes:title>No</itunes:title>"
+                           "<title>One</title><enclosure length='1' url='http://a/1.mp3?x=1&amp;y=2' type='audio/mpeg'/>"
+                           "</item><item><title>Text</title></item><item><title>Film</title>"
+                           "<enclosure url=\"http://a/v.mp4\" type=\"video/mp4\"/></item><item><title>Cut";
+        CHECK(TakePodcastItem(&text, &e) && e.title == "One" && e.url == "http://a/1.mp3?x=1&y=2");
+        CHECK(TakePodcastItem(&text, &e) && e.title == "Text" && e.url.empty());
+        CHECK(TakePodcastItem(&text, &e) && e.title == "Film" && e.url.empty());
+        CHECK(!TakePodcastItem(&text, &e) && text == "<item><title>Cut");
+        CHECK(ParsePodcastDuration("00:26:54") == 1614 && ParsePodcastDuration("1:02:03") == 3723);
+        CHECK(ParsePodcastDuration("11:16") == 676 && ParsePodcastDuration("95") == 95);
+        CHECK(ParsePodcastDuration("") == 0 && ParsePodcastDuration("5 min") == 0);
+        text = "<item><itunes:duration> 00:01:41 </itunes:duration><enclosure url='http://a/2.mp3'/></item>";
+        CHECK(TakePodcastItem(&text, &e) && e.duration_s == 101 && e.url == "http://a/2.mp3");
+        text = "</item><item><enclosure url=></item>";
+        CHECK(TakePodcastItem(&text, &e) && e.url.empty() && TakePodcastItem(&text, &e) && e.url.empty());
+    } else if (test.starts_with("feed")) {
+        const std::string rss = "http://a/rss";
+        auto items = [](int newest, int count) {
+            std::string text = "<?xml version=\"1.0\"?><rss><channel><title>Show</title>";
+            for (int i = newest; i > newest - count; i--) {
+                auto n = std::to_string(i);
+                text += "<item><title><![CDATA[Tin " + n + "]]></title><itunes:duration>02:0" + std::to_string(i % 10) + "</itunes:duration><enclosure url=\"http://a/" + n +
+                        ".mp3\" type=\"audio/mpeg\"/></item>\n";
+            }
+            return text + "</channel></rss>";
+        };
+        for (int i = 1; i <= 12; i++) {
+            server.pages["http://a/" + std::to_string(i) + ".mp3"] = {.headers = mp3, .body = Frames(600)};
+        }
+        auto& feed = server.pages[rss];
+        feed = {.headers = {{"Content-Type", "application/rss+xml; charset=utf-8"}}, .body = items(9, 9)};
+        auto played = [&]() {
+            std::string names;
+            for (auto& r : server.Requests()) if (r.url != rss) names += r.url.substr(9) + " ";
+            return names;
+        };
+        MediaTrack track{.url = rss, .title = "Show"};
+
+        if (test == "feed_newest") {
+            feed.endless = true;  // 5 MB of older episodes: not read to the end
+            CHECK(player.Play(track));
+            CHECK(Eventually([&]() { return app.audio.frames == 600 && stopped(); }));
+            CHECK(played() == "9.mp3 " && server.Count(rss) == 1 && Failures() == 0);
+            CHECK(player.GetStatus().title == "Tin 9" && player.GetStatus().duration_ms == 129000);
+        } else if (test == "feed_older_and_resume") {
+            feed.headers.clear();  // told by its first bytes
+            server.pages["http://a/7.mp3"].break_at = 5000;  // goes on in the episode, not the feed
+            track.episode = 2;
+            CHECK(player.Play(track));
+            CHECK(Eventually([&]() { return app.audio.frames == 600 && stopped(); }));
+            CHECK(played() == "7.mp3 7.mp3 " && server.Count(rss) == 1);
+        } else if (test == "feed_goes_on") {
+            // A newer item comes out meanwhile: none is played twice.
+            feed.on_open = [&](Page& page) { page.body = items(10, 10); };
+            track.follow = 2;
+            CHECK(player.Play(track));
+            CHECK(Eventually([&]() { return app.audio.frames == 1800 && stopped(); }));
+            CHECK(played() == "9.mp3 8.mp3 7.mp3 " && Failures() == 0);
+        } else if (test == "feed_skip") {
+            // What SkipMedia() does: count from the episode that plays.
+            feed.on_open = [&](Page& page) { page.body = items(12, 12); };  // three newer ones by now
+            auto skip = [&](int step) {
+                auto t = player.GetTrack();
+                CHECK(t.in_list && t.from_url.starts_with("http://a/") && t.episode == 0);
+                t.episode += step;
+                CHECK(player.Play(t));
+            };
+            auto on = [&](const char* title) {
+                return Eventually([&]() { return player.GetStatus().title == title && app.audio.frames > 0; });
+            };
+            for (int i = 1; i <= 12; i++) server.pages["http://a/" + std::to_string(i) + ".mp3"].endless = true;
+            CHECK(player.Play(track) && on("Tin 9") && player.GetStatus().source == "Show");
+            skip(1); CHECK(on("Tin 8"));
+            skip(2); CHECK(on("Tin 6"));
+            skip(-1); CHECK(on("Tin 7"));
+            skip(-3); CHECK(on("Tin 10"));
+            skip(-9); CHECK(on("Tin 12"));  // no newer one than the newest
+            skip(-1); CHECK(Eventually([&]() { return server.Count("http://a/12.mp3") == 2; }));
+            skip(0); CHECK(Eventually([&]() { return server.Count("http://a/12.mp3") == 3; }));
+            skip(50); CHECK(Eventually(stopped));
+            vTaskDelay(100);
+            CHECK(Failures() == 0 && player.GetTrack().url.empty());
+        } else if (test == "feed_runs_out") {
+            feed.body = items(2, 2);
+            track.follow = 9;
+            CHECK(player.Play(track));
+            CHECK(Eventually([&]() { return app.audio.frames == 1200 && server.Count(rss) == 3 && stopped(); }));
+            vTaskDelay(100);
+            CHECK(played() == "2.mp3 1.mp3 " && Failures() == 0);
+        } else if (test == "feed_without_episode") {
+            track.episode = 20;
+            CHECK(player.Play(track));
+            CHECK(Eventually([&]() { return Failures() == 1; }));
+            CHECK(failed[0] == "Show" && played().empty() && server.Count(rss) == 1);
+        } else if (test == "feed_broken_off") {
+            feed.break_at = 60;  // the first time only
+            CHECK(player.Play(track));
+            CHECK(Eventually([&]() { return app.audio.frames == 600 && stopped(); }));
+            CHECK(played() == "9.mp3 " && server.Count(rss) == 2);
+        } else if (test == "feed_empty_once") {
+            feed.body.clear();
+            feed.on_open = [&](Page& page) { page.body = items(9, 9); };
+            CHECK(player.Play(track));
+            CHECK(Eventually([&]() { return app.audio.frames == 600 && stopped(); }));
+            CHECK(played() == "9.mp3 " && server.Count(rss) == 2 && Failures() == 0);
+        } else {
+            CHECK(false);
+        }
+    } else if (test == "user_pause") {
+        CHECK(!player.SetPaused(true));  // nothing on
+        server.pages[song] = {.headers = mp3, .body = Frames(600), .endless = true};
+        CHECK(player.Play({.url = song}));
+        CHECK(Eventually([&]() { return player.state() == MediaState::kPlaying; }));
+        auto quiet = [&]() {
+            if (!Eventually([&]() { return player.state() == MediaState::kPaused; })) return false;
+            vTaskDelay(50);
+            const int frames = app.audio.frames;
+            vTaskDelay(100);
+            return app.audio.frames == frames;
+        };
+        CHECK(player.SetPaused(true) && quiet());
+        CHECK(player.GetStatus().user_paused && player.IsActive() && !player.NeedsPower());
+        app.state = kDeviceStateListening;  // a conversation does not end it
+        vTaskDelay(50);
+        app.state = kDeviceStateIdle;
+        CHECK(quiet());
+        const auto position = player.position_ms_.load();
+        CHECK(player.SetPaused(false));
+        CHECK(Eventually([&]() { return player.position_ms_.load() > position; }));
+        CHECK(player.state() == MediaState::kPlaying && player.NeedsPower());
+        CHECK(Eventually([&]() { return server.Count(song) == 2; }));
+        CHECK(server.Requests()[1].headers.count("Range"));  // from where it was
+        CHECK(player.SetPaused(true) && quiet());
+        CHECK(player.SetPaused(false));
+        // Paused by voice: the conversation had paused it already.
+        CHECK(Eventually([&]() { return player.state() == MediaState::kPlaying; }));
+        app.state = kDeviceStateListening;
+        CHECK(Eventually([&]() { return player.state() == MediaState::kPaused; }));
+        for (auto& bar : player.spectrum_) bar.store(200);
+        CHECK(player.SetPaused(true));
+        CHECK(Eventually([&]() { return player.spectrum_[0] == 0 && player.spectrum_[15] == 0; }));
+        app.state = kDeviceStateIdle;
+        CHECK(quiet());
+        CHECK(player.Play({.url = song}));  // a new track plays
+        CHECK(Eventually([&]() { return player.state() == MediaState::kPlaying; }));
+        CHECK(player.SetPaused(true));
+        CHECK(Eventually(stopped, 10000));  // forgotten: kUserPauseUs is short here
+        CHECK(!player.GetStatus().user_paused && Failures() == 0);
+    } else if (test == "paused_connection") {
+        // A paused track holds no connection: unread, it would take the Wi-Fi
+        // buffers from the conversation. Then it goes on without a gap.
+        const std::string list = "http://h/all.m3u8";
+        const std::string segment = "http://h/1.aac";
+        server.pages[list] = {.headers = {{"Content-Type", "application/vnd.apple.mpegurl"}},
+                              .body = "#EXTM3U\n#EXT-X-TARGETDURATION:9\n#EXTINF:9,\n1.aac\n#EXT-X-ENDLIST\n"};
+        for (bool hls : {false, true}) {
+            for (bool ranges : {true, false}) {
+                const std::string url = hls ? segment : song;
+                server.pages[url] = {
+                    .headers = {{"Content-Type", hls ? "audio/aac" : "audio/mpeg"}},
+                    .body = Frames(6000),
+                    .ranges = ranges};
+                app.audio.frames = 0;
+                const int before = server.Count(url);
+                app.state = kDeviceStateSpeaking;  // the assistant starts it
+                CHECK(player.Play({.url = hls ? list : song}));
+                CHECK(Eventually([&]() { return server.Count(url) == before + 1; }));
+                CHECK(Eventually([&]() { return server.open == 0; }));
+                vTaskDelay(300);
+                CHECK(server.open == 0 && server.Count(url) == before + 1);
+                CHECK(app.audio.frames == 0);
+                app.state = kDeviceStateIdle;
+                CHECK(Eventually([&]() { return app.audio.frames > 100; }));
+                app.state = kDeviceStateListening;  // the wake word
+                CHECK(Eventually([&]() { return server.open == 0; }));
+                app.state = kDeviceStateIdle;
+                CHECK(Eventually(stopped, 10000));
+                // The one being played when the wake word came may be dropped.
+                CHECK(app.audio.frames >= 5999 && app.audio.frames <= 6000);
+                CHECK(Failures() == 0);
+            }
+        }
     } else if (test == "slow_lyrics") {
         const std::string lrc = "http://a/song.lrc";
         server.pages[song] = {.headers = mp3, .body = Frames(2000)};
@@ -525,13 +834,16 @@ class MediaPlayerTest(unittest.TestCase):
         source = (PLAYER / "media_player.cc").read_text()
         # Shorter waits, same logic.
         for name, value in (("int kRetryDelayMs", "20"), ("int kLyricsTimeoutMs", "300"),
-                            ("int64_t kLiveRejoinUs", "50 * 1000")):
+                            ("int64_t kLiveRejoinUs", "50 * 1000"),
+                            ("int64_t kHlsStallUs", "0"), ("int64_t kUserPauseUs", "1500 * 1000")):
             source, count = re.subn(rf"(constexpr {re.escape(name)} = )[^;]+;", rf"\g<1>{value};",
                                     source)
             assert count == 1, name
         # Next to the test's headers, or "board.h" would be the firmware's.
         (directory / "media_player.cc").write_text(source)
         (directory / "media_player.h").write_text((PLAYER / "media_player.h").read_text())
+        for name in ("hls_playlist.h", "podcast_feed.h"):
+            (directory / name).write_text((PLAYER / name).read_text())
         (directory / "main.cc").write_text(MAIN)
         cls.binary = str(directory / "test")
         build = subprocess.run(
@@ -583,6 +895,63 @@ class MediaPlayerTest(unittest.TestCase):
 
     def test_reports_a_dead_link_after_a_song(self):
         self.run_case("failure_after_song")
+
+    def test_reads_hls_playlists(self):
+        self.run_case("hls_parser")
+
+    def test_follows_live_hls(self):
+        self.run_case("hls_live")
+
+    def test_renews_an_expired_hls_link(self):
+        self.run_case("hls_expired")
+
+    def test_goes_past_a_missing_hls_segment(self):
+        self.run_case("hls_missing_segment")
+
+    def test_gives_up_on_a_stalled_hls_playlist(self):
+        self.run_case("hls_stalled")
+
+    def test_plays_a_whole_hls_programme(self):
+        self.run_case("hls_ended")
+
+    def test_reports_encrypted_hls(self):
+        self.run_case("hls_encrypted")
+
+    def test_live_hls_rejoins_after_a_conversation(self):
+        self.run_case("hls_rejoin")
+
+    def test_reads_podcast_feeds(self):
+        self.run_case("feed_parser")
+
+    def test_plays_the_newest_episode(self):
+        self.run_case("feed_newest")
+
+    def test_resumes_an_older_episode(self):
+        self.run_case("feed_older_and_resume")
+
+    def test_goes_on_with_older_episodes(self):
+        self.run_case("feed_goes_on")
+
+    def test_skips_between_episodes(self):
+        self.run_case("feed_skip")
+
+    def test_holds_no_connection_while_paused(self):
+        self.run_case("paused_connection")
+
+    def test_pauses_for_the_user(self):
+        self.run_case("user_pause")
+
+    def test_stops_quietly_after_the_last_episode(self):
+        self.run_case("feed_runs_out")
+
+    def test_reports_a_missing_episode(self):
+        self.run_case("feed_without_episode")
+
+    def test_asks_again_for_an_empty_feed(self):
+        self.run_case("feed_empty_once")
+
+    def test_asks_again_for_a_broken_off_feed(self):
+        self.run_case("feed_broken_off")
 
 
 if __name__ == "__main__":

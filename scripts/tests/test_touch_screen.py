@@ -1,4 +1,4 @@
-"""Draw the Touch's QR screens on the host and, on a Mac, read the codes back.
+"""Draw the Touch's QR and player screens on the host and, on a Mac, read the codes back.
 
 Needs the downloaded components (managed_components), so it runs after a build.
 """
@@ -38,6 +38,7 @@ class TouchScreenTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             out = Path(directory)
             ours = [HERE / "main.cc", *TOUCH.glob("*clock*.cc"), TOUCH / "qr_screen.cc",
+                    TOUCH / "player_screen.cc",
                     SHARED / "lunar_calendar.cc"]
             jobs = [(path, ["cc", "-O1"]) for path in LVGL.glob("src/**/*.c")]
             jobs += [(path, ["cc", *SANITIZE]) for path in
@@ -59,6 +60,10 @@ class TouchScreenTest(unittest.TestCase):
             run = subprocess.run([binary, str(SHARED / "theme/font_bevietnam_vn_20_4.bin"), directory],
                                  capture_output=True, text=True, timeout=120,
                                  env={**os.environ, "TZ": "UTC"})
+            pictures = os.environ.get("TOUCH_SCREEN_PICTURES")
+            if pictures:
+                for path in out.glob("*.ppm"):
+                    shutil.copy(path, pictures)
             self.assertEqual(run.returncode, 0, run.stderr)
 
             if sys.platform != "darwin" or not shutil.which("swift"):
@@ -72,9 +77,6 @@ class TouchScreenTest(unittest.TestCase):
                 ["swift", str(HERE / "read_qr.swift"), *(str(out / f"{name}.ppm") for name in expected)],
                 capture_output=True, text=True, check=True)
             self.assertEqual(dict(zip(expected, read.stdout.splitlines())), expected)
-            if pictures := os.environ.get("TOUCH_SCREEN_PICTURES"):
-                for name in expected:
-                    shutil.copy(out / f"{name}.ppm", pictures)
 
 
 if __name__ == "__main__":

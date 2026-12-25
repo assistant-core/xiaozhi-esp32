@@ -3,6 +3,7 @@
 
 #include "assistantcore_lcd_display.h"
 #include "clock_pages.h"
+#include "player_screen.h"
 #include "qr_screen.h"
 
 #include <array>
@@ -14,8 +15,7 @@
 // the middle with subtitles, or the WeChat-style chat) and covers it with an
 // idle clock (battery, network, flip-card time, date and the weather from
 // WeatherService) while the device idles with no chat text showing. While
-// MediaPlayer plays, a player screen takes the clock's place: the title, a
-// spectrum and the lyrics.
+// MediaPlayer plays, the player screen takes the clock's place.
 //
 // A swipe closes a message that covers the clock. Otherwise swipes turn pages
 // beside the clock: timers and alarms to its left, the weather, today's date and
@@ -56,6 +56,10 @@ public:
 
     // MediaPlayer started, paused, resumed or stopped. Any task.
     void RefreshMedia();
+
+    // The player's button at a touched point, and its answer to the touch. Any task.
+    PlayerScreen::Button PlayerButtonAt(int x, int y) const;
+    void FlashPlayerButton(PlayerScreen::Button button);
 
     // Shows a link as a QR code, with the site it opens. It stays for two
     // minutes, or until a swipe, a message or an alarm, the next conversation or
@@ -137,27 +141,12 @@ private:
     int dots_page_ = kNoPage;                    // the page the dots show
     lv_obj_t* scroll_hint_ = nullptr;            // arrows: where there is more
 
-    static constexpr int kMediaBars = 16;
-    lv_obj_t* media_box_ = nullptr;
-    lv_obj_t* media_icon_ = nullptr;
-    lv_obj_t* media_time_ = nullptr;
-    lv_obj_t* media_title_ = nullptr;
-    lv_obj_t* media_bars_[kMediaBars] = {};
-    lv_obj_t* media_lyric_ = nullptr;
-    lv_obj_t* media_next_lyric_ = nullptr;
-    lv_timer_t* media_timer_ = nullptr;
-    int media_bar_max_ = 0;
-    int media_lyric_index_ = -2;
-    uint32_t media_second_ = UINT32_MAX;
-    const char* media_icon_shown_ = nullptr;
-    std::string media_title_shown_;
-    bool media_shown_ = false;
-    bool screen_asleep_ = false;
+    PlayerScreen player_;
 
     static constexpr int64_t kLinkQrUs = 120 * 1000000;
     enum class QrCode { kNone, kLink, kSetupJoin, kSetupPage };
     QrScreen qr_;
-    QrCode qr_code_ = QrCode::kNone;
+    std::atomic<QrCode> qr_code_{QrCode::kNone};
     int64_t link_qr_until_us_ = 0;
     bool link_qr_was_idle_ = false;  // since the link is up
 
@@ -174,10 +163,6 @@ private:
     ClockPage* PageAt(int index);
     void GoToPage(int index);
     void ShowDots(bool show);
-    void SetupMediaUI();
-    void ShowMedia(bool show);
-    void UpdateMediaTimer();
-    void UpdateMedia();
 };
 
 #endif  // IDLE_CLOCK_DISPLAY_H

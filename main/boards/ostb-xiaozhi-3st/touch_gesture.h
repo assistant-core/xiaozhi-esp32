@@ -4,7 +4,7 @@
 #include <cstdint>
 #include <cstdlib>
 
-// Turns the polled touch state into gestures: a double tap, a hold that starts
+// Turns the polled touch state into gestures: a tap, a double tap, a hold that starts
 // and ends, and a swipe in one of four directions. A touch that only woke the
 // screen or silenced an alarm is none of them. A finger that moves is not
 // tapping or holding: two quick swipes are no double tap, and a slow swipe does
@@ -22,6 +22,7 @@ public:
     enum class Event {
         kNone,
         kPress,
+        kTap,  // let go before a hold, and not the second of a double tap
         kDoubleTap,
         kHoldStart,
         kHoldEnd,
@@ -81,7 +82,11 @@ public:
             holding_ = false;
             return Event::kHoldEnd;
         }
-        if (ignored_ || moved_ || now_us - press_us_ > kTapMaxUs) {
+        if (ignored_ || moved_) {
+            tap_release_us_ = 0;
+            return Event::kNone;
+        }
+        if (now_us - press_us_ > kTapMaxUs) {
             tap_release_us_ = 0;
         } else if (tap_release_us_ != 0 && press_us_ - tap_release_us_ <= kDoubleTapGapUs) {
             tap_release_us_ = 0;
@@ -89,10 +94,13 @@ public:
         } else {
             tap_release_us_ = now_us;
         }
-        return Event::kNone;
+        return Event::kTap;
     }
 
     void IgnorePress() { ignored_ = true; }
+
+    // Call after kTap if it did something: the next tap is then a first one.
+    void UseTap() { tap_release_us_ = 0; }
 
 private:
     bool touched_ = false;

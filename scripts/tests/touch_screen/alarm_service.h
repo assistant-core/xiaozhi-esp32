@@ -16,6 +16,8 @@ struct AlarmService {
         static AlarmService service;
         return service;
     }
+    bool ringing = false;
+    bool IsRinging() const { return ringing; }
     std::vector<Upcoming> GetUpcoming() { return {}; }
     std::optional<Upcoming> GetNext() { return std::nullopt; }
 };

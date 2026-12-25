@@ -2,6 +2,7 @@
 #include "esp_timer.h"
 #include "lvgl_theme.h"
 
+#include <string>
 #include <vector>
 
 struct Gif {
@@ -38,7 +39,8 @@ struct AssistantCoreLcdDisplay {
                                    static_cast<LvglTheme*>(theme)->text_font()->font(), 0);
     }
     virtual void SetStatus(const char*) {}
-    virtual void ShowNotification(const char*, int = 3000) {}
+    std::string notified_;
+    virtual void ShowNotification(const char* text, int = 3000) { notified_ = text; }
     virtual void UpdateStatusBar(bool = false) {}
     virtual void SetChatMessage(const char*, const char*) {}
     virtual void RemoveChatMessage(const char*, const char*) {}

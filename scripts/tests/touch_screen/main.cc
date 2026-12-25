@@ -1,7 +1,9 @@
-// Draws the Touch's real QR screens with the real LVGL and compares what is on
+// Draws the Touch's real QR and player screens with the real LVGL and compares what is on
 // the screen. argv: the text font from the assets, a folder for the pictures.
+#include "alarm_service.h"
 #include "application.h"
 #include "idle_clock_display.h"
+#include "media_player.h"
 #include "qr_link.h"
 
 #include <cstdio>
@@ -102,6 +104,10 @@ void CheckLabelsOnScreen(lv_obj_t* object) {
     if (lv_obj_check_type(object, &lv_label_class) && lv_label_get_text(object)[0] != '\0') {
         lv_area_t area;
         lv_obj_get_coords(object, &area);
+        if (!(area.x1 >= 4 && area.x2 < kWidth - 4 && area.y1 >= 2 && area.y2 < kHeight - 2)) {
+            fprintf(stderr, "\"%s\" at %d,%d to %d,%d\n", lv_label_get_text(object), (int)area.x1,
+                    (int)area.y1, (int)area.x2, (int)area.y2);
+        }
         CHECK(area.x1 >= 4 && area.x2 < kWidth - 4 && area.y1 >= 2 && area.y2 < kHeight - 2);
     }
     for (uint32_t i = 0; i < lv_obj_get_child_count(object); i++) {
@@ -109,20 +115,23 @@ void CheckLabelsOnScreen(lv_obj_t* object) {
     }
 }
 
-bool Shows(lv_obj_t* object, const std::string& text) {
+// The visible label with this text, or null.
+lv_obj_t* Find(lv_obj_t* object, const std::string& text) {
     if (lv_obj_has_flag(object, LV_OBJ_FLAG_HIDDEN)) {
-        return false;
+        return nullptr;
     }
     if (lv_obj_check_type(object, &lv_label_class) && lv_label_get_text(object) == text) {
-        return true;
+        return object;
     }
     for (uint32_t i = 0; i < lv_obj_get_child_count(object); i++) {
-        if (Shows(lv_obj_get_child(object, i), text)) {
-            return true;
+        if (lv_obj_t* found = Find(lv_obj_get_child(object, i), text)) {
+            return found;
         }
     }
-    return false;
+    return nullptr;
 }
+
+bool Shows(lv_obj_t* object, const std::string& text) { return Find(object, text) != nullptr; }
 
 Picture Look() {
     for (int i = 0; i < 40; i++) {
@@ -326,6 +335,140 @@ int main(int, char** argv) {
     Save("longest");
     CHECK(Shows(lv_screen_active(), "....vn.trang-la.example.com"));
     CheckLabelsOnScreen(lv_screen_active());
+
+    // The player: a podcast episode, and what a finger finds.
+    using Button = PlayerScreen::Button;
+    const auto shows = [](const char* text) { return Shows(lv_screen_active(), text); };
+    const auto button = [&](int x, int y) { return display.PlayerButtonAt(x, y); };
+    display.Swipe(1);
+    CHECK(button(148, 215) == Button::kNone);
+    auto& player = MediaPlayer::GetInstance();
+    const MediaPlayer::Status podcast{.state = MediaState::kPlaying,
+                                      .title = "Hộp đen: 7 năm bị bắt cóc và đêm trốn chạy dưới mưa",
+                                      .source = "VnE Hộp đen",
+                                      .position_ms = 754000,
+                                      .duration_ms = 1614000,
+                                      .in_list = true};
+    player.status = podcast;
+    display.RefreshMedia();
+    Save("player_podcast");
+    CheckLabelsOnScreen(lv_screen_active());
+    CHECK(shows("10:00") && shows("VnE Hộp đen") && shows("12:34") && shows("26:54"));
+    CHECK(shows(LV_SYMBOL_PAUSE) && !shows(LV_SYMBOL_PLAY));
+    CHECK(button(0, 215) == Button::kPrevious && button(148, 175) == Button::kPause);
+    CHECK(button(200, 215) == Button::kNext && button(295, 239) == Button::kNext);
+    CHECK(button(400, 300) == Button::kNext);
+    CHECK(button(270, 20) == Button::kStop && button(295, 0) == Button::kStop);
+    CHECK(button(148, 20) == Button::kNone && button(148, 100) == Button::kNone);
+
+    for (const char* show_name : {"VnE Điểm tin", "VnE Hôm nay", "VnE Hộp đen", "VnE Tài chính", "VOV Thời sự", "VOV Tin nhanh", "VOV Kinh tế", "VOV Bàn luận", "VOV Khoa học", "VOV Góc nhìn", "VOV Sống ++", "Podcast VOV2", "Truyện cổ tích", "VOV Đêm khuya", "VOV Hạt giống"}) {
+        lv_point_t size;
+        lv_text_get_size(&size, show_name, &text_font.font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        if (size.x > 164) fprintf(stderr, "too wide: %s %d\n", show_name, (int)size.x);
+        CHECK(size.x <= 164);
+    }
+
+    // A touch shows at once, for a moment.
+    display.FlashPlayerButton(Button::kNext);
+    lv_refr_now(nullptr);
+    Save("player_pressed");
+    now_us += kSecond;
+    player.status.state = MediaState::kBuffering;
+    player.status.title = player.status.source;
+    player.status.source.clear();
+    player.status.position_ms = player.status.duration_ms = 0;
+    Save("player_loading");
+    CHECK(shows("Đang tải...") && !shows("26:54"));
+
+    // The volume stays on the player, but an alarm does not.
+    player.status = podcast;
+    display.ShowNotification("Âm lượng 70", 3000);
+    Save("player_volume");
+    CHECK(shows("Âm lượng 70") && !shows("VnE Hộp đen"));
+    now_us += 4 * kSecond;
+    Look();
+    CHECK(shows("VnE Hộp đen"));
+    AlarmService::GetInstance().ringing = true;
+    display.ShowNotification("Dậy thôi", 3000);
+    Look();
+    CHECK(!shows("Dậy thôi") && display.notified_ == "Dậy thôi");
+    AlarmService::GetInstance().ringing = false;
+    // A track that failed says so on the stock screen: its player is about to go.
+    player.status.state = MediaState::kStopped;
+    display.ShowNotification("Không phát được", 5000);
+    CHECK(display.notified_ == "Không phát được");
+    player.status = podcast;
+    display.RefreshMedia();
+    // The assets bring another font after the start: the top line is as high as it.
+    player.status = {};
+    display.RefreshMedia();
+    LvglTheme small = dark;
+    small.text = std::make_shared<LvglFont>(LvglFont{&lv_font_montserrat_14});
+    display.SetTheme(&small);
+    player.status = {.state = MediaState::kPlaying, .title = "VOV1", .live = true, .in_list = true};
+    display.RefreshMedia();
+    player.status = {};
+    display.RefreshMedia();
+    display.SetTheme(&dark);
+    player.status = {.state = MediaState::kPlaying, .title = "VOV1", .live = true, .in_list = true};
+    display.RefreshMedia();
+    Look();
+    lv_obj_t* live = Find(lv_screen_active(), "Trực tiếp");
+    CHECK(live != nullptr && lv_obj_get_height(live) == lv_font_get_line_height(&text_font.font));
+    player.status = podcast;
+    display.RefreshMedia();
+
+    // Paused: nothing moves, so nothing is drawn once the title fits.
+    player.status.title = "Điểm tin 6h";
+    player.status.state = MediaState::kPaused;
+    player.status.user_paused = true;
+    Save("player_paused");
+    CheckLabelsOnScreen(lv_screen_active());
+    CHECK(shows("Tạm dừng") && shows(LV_SYMBOL_PLAY) && !shows(LV_SYMBOL_PAUSE));
+    const int drawn = flushes;
+    for (int i = 0; i < 30; i++) {
+        lv_tick_inc(33);
+        lv_timer_handler();
+    }
+    CHECK(flushes == drawn);
+
+    // Hours, radio, and a song with lyrics but nothing to skip to.
+    player.status = podcast;
+    player.status.position_ms = 3723000;
+    player.status.duration_ms = 35999000;
+    player.status.source = "Một chương trình có tên rất dài";
+    Save("player_hours");
+    CheckLabelsOnScreen(lv_screen_active());
+    player.status = {.state = MediaState::kPlaying,
+                     .title = "VOV Giao thông TP.HCM",
+                     .live = true,
+                     .position_ms = 5000,
+                     .in_list = true};
+    Save("player_radio");
+    CheckLabelsOnScreen(lv_screen_active());
+    CHECK(shows("Trực tiếp") && !shows("0:05"));
+    player.status = {.state = MediaState::kPlaying, .title = "Em ơi Hà Nội phố", .position_ms = 65000};
+    player.lyric = "Em ơi, Hà Nội phố, ta còn em mùi hoàng lan, ta còn em mùi hoa sữa";
+    player.next_lyric = "Con đường vắng rì rào cơn mưa nhỏ";
+    Save("player_lyrics");
+    CheckLabelsOnScreen(lv_screen_active());
+    show();
+    CHECK(button(148, 215) == Button::kNone);  // the code covers them
+    display.Swipe(1);
+    set_state(kDeviceStateListening);
+    CHECK(button(148, 215) == Button::kNone);
+    set_state(kDeviceStateIdle);
+    player.lyric.clear();
+    player.status = podcast;
+    display.SetTheme(&light);
+    Save("player_light");
+    display.SetTheme(&dark);
+    set_hour(23);
+    Save("player_night");
+    set_hour(10);
+    player.status = {};
+    display.RefreshMedia();
+    CHECK(Look() == home);
     set_hour(23);
     show();
     Save("link_night");
