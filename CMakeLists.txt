@@ -10,5 +10,5 @@ include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 idf_build_set_property(MINIMAL_BUILD ON)
 
 # <upstream version>.<our build>: 2.6.0.1, 2.6.0.2, then 2.6.1.1 after a sync
-set(PROJECT_VER "2.6.0.8")
+set(PROJECT_VER "2.6.0.9")
 project(assistantcore)
