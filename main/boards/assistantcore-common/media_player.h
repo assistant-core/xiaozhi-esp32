@@ -22,6 +22,7 @@ struct MediaTrack {
     std::string url;
     std::string title;       // shown on the screen
     std::string lyrics_url;  // an LRC file, optional
+    int duration_s = 0;      // if known
     bool live = false;       // radio: no end, rejoined live after a pause
     bool in_list = false;    // a station or an episode: there are others to skip to
     // Of a feed, which lists the newest first. The title becomes the episode's.
@@ -75,7 +76,7 @@ public:
         std::string source;  // the podcast an episode is from
         bool live = false;
         uint32_t position_ms = 0;  // what the speaker is playing now
-        uint32_t duration_ms = 0;  // of a podcast episode, if its feed says so
+        uint32_t duration_ms = 0;  // 0 if not known
         bool user_paused = false;  // stays paused after a conversation
         bool in_list = false;      // there are others to skip to
     };
@@ -93,6 +94,9 @@ public:
     bool SetPaused(bool paused);
     // What is on now, with an empty url for nothing.
     MediaTrack GetTrack() const;
+    // Changes with every Play and Stop, so slow work can tell that the user
+    // went on to something else.
+    uint32_t session() const { return session_.load(); }
     // For a track asked for in a conversation: ends the conversation once the
     // assistant's reply has played, so the track can start.
     void EndConversationAfterReply();

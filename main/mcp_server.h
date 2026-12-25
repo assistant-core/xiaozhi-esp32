@@ -1,6 +1,7 @@
 #ifndef MCP_SERVER_H
 #define MCP_SERVER_H
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -78,6 +79,10 @@ using ReturnValue = std::variant<bool, int, std::string, cJSON*, ImageContent*>;
 using ToolResult = std::expected<ReturnValue, std::string>;
 using ToolCallback = std::function<ToolResult(const PropertyList&)>;
 using ContextToolCallback = ToolResult (*)(const PropertyList&, const McpRequestContext&);
+// For work too slow for the main task. The callback runs there and returns at once; it, or
+// another task later, calls reply exactly once. The server waits 30 s for that.
+using ToolReply = std::function<void(ToolResult)>;
+using AsyncToolCallback = std::function<void(const PropertyList&, ToolReply)>;
 
 // kPropertyTypeNumber is a JSON Schema "number": any finite value, read with value<double>().
 enum PropertyType {
@@ -100,6 +105,8 @@ private:
     std::optional<double> number_min_value_;
     std::optional<double> number_max_value_;
     std::optional<size_t> max_length_;
+    std::string description_;
+    std::vector<std::string> enum_values_;
 
     // The shortest decimal text that reads back as exactly `value`. cJSON's own
     // number printer may round to 15 digits, which changes values such as
@@ -226,6 +233,22 @@ public:
         }
     }
 
+    // What the parameter means and its format, for the model. State the default
+    // here: some model APIs drop the schema's "default".
+    Property& SetDescription(std::string_view description) {
+        description_ = description;
+        return *this;
+    }
+
+    // The only values a string property accepts.
+    Property& SetEnum(std::vector<std::string> values) {
+        if (type_ != kPropertyTypeString) {
+            esp_system_abort("Enum only applies to string properties");
+        }
+        enum_values_ = std::move(values);
+        return *this;
+    }
+
     // Set max_length for string properties (builder pattern)
     Property& SetMaxLength(size_t max_length) {
         if (type_ != kPropertyTypeString) {
@@ -294,6 +317,14 @@ public:
                 return "Property '" + name_ + "': string length " + std::to_string(s.size()) +
                        " exceeds maximum " + std::to_string(max_length_.value());
             }
+            if (!enum_values_.empty() &&
+                std::find(enum_values_.begin(), enum_values_.end(), s) == enum_values_.end()) {
+                std::string error = "Property '" + name_ + "': must be one of ";
+                for (const auto& allowed : enum_values_) {
+                    error += (&allowed == &enum_values_.front() ? "" : ", ") + allowed;
+                }
+                return error;
+            }
         }
         return "";
     }
@@ -315,6 +346,9 @@ public:
         CJsonUniquePtr json(cJSON_CreateObject());
         if (json == nullptr) {
             return nullptr;
+        }
+        if (!description_.empty()) {
+            cJSON_AddStringToObject(json.get(), "description", description_.c_str());
         }
 
         if (type_ == kPropertyTypeBoolean) {
@@ -351,6 +385,12 @@ public:
             }
             if (max_length_.has_value()) {
                 cJSON_AddNumberToObject(json.get(), "maxLength", max_length_.value());
+            }
+            if (!enum_values_.empty()) {
+                auto values = cJSON_AddArrayToObject(json.get(), "enum");
+                for (const auto& allowed : enum_values_) {
+                    cJSON_AddItemToArray(values, cJSON_CreateString(allowed.c_str()));
+                }
             }
         }
         return json;
@@ -426,6 +466,7 @@ private:
     PropertyList properties_;
     ToolCallback callback_;
     ContextToolCallback context_callback_ = nullptr;
+    AsyncToolCallback async_callback_;
     bool user_only_ = false;
 
 public:
@@ -439,6 +480,13 @@ public:
           description_(description),
           properties_(properties),
           context_callback_(callback) {}
+
+    McpTool(const std::string& name, const std::string& description, const PropertyList& properties,
+            AsyncToolCallback callback)
+        : name_(name),
+          description_(description),
+          properties_(properties),
+          async_callback_(std::move(callback)) {}
 
     void set_user_only(bool user_only) { user_only_ = user_only; }
     inline const std::string& name() const { return name_; }
@@ -518,8 +566,18 @@ public:
 
     std::expected<std::string, std::string> Call(const PropertyList& properties,
                                                  const McpRequestContext& context = {}) {
-        auto callback_result = context_callback_ != nullptr ? context_callback_(properties, context)
-                                                            : callback_(properties);
+        return Serialize(context_callback_ != nullptr ? context_callback_(properties, context)
+                                                      : callback_(properties),
+                         context);
+    }
+
+    bool is_async() const { return async_callback_ != nullptr; }
+    void CallAsync(const PropertyList& properties, ToolReply reply) {
+        async_callback_(properties, std::move(reply));
+    }
+
+    static std::expected<std::string, std::string> Serialize(ToolResult callback_result,
+                                                             const McpRequestContext& context) {
         if (!callback_result) {
             return std::unexpected(std::move(callback_result.error()));
         }
@@ -616,6 +674,8 @@ public:
                  const PropertyList& properties, ToolCallback callback);
     void AddTool(const std::string& name, const std::string& description,
                  const PropertyList& properties, ContextToolCallback callback);
+    void AddAsyncTool(const std::string& name, const std::string& description,
+                      const PropertyList& properties, AsyncToolCallback callback);
     void AddUserOnlyTool(const std::string& name, const std::string& description,
                          const PropertyList& properties, ToolCallback callback);
     void ParseMessage(const cJSON* json, ResponseSender response_sender = nullptr);

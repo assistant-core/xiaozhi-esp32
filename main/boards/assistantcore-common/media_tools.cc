@@ -1,13 +1,14 @@
 #include "media_tools.h"
 
 #include <algorithm>
-#include <cctype>
 #include <iterator>
 #include <string>
+#include <vector>
 
 #include "application.h"
 #include "mcp_server.h"
 #include "media_player.h"
+#include "zing_music.h"
 
 namespace {
 
@@ -89,60 +90,32 @@ constexpr Podcast kPodcasts[] = {
      "https://vovmedia.vn/podcasts/hat-giong-tam-hon/feed.xml"},
 };
 
-std::string Normalize(const std::string& text) {
-    std::string out;
-    for (char c : text) {
-        if (isalnum(static_cast<unsigned char>(c))) {
-            out += static_cast<char>(toupper(static_cast<unsigned char>(c)));
-        }
-    }
-    return out;
-}
-
-template <typename T, size_t N>
-const T* Find(const T (&list)[N], const std::string& wanted) {
-    std::string key = Normalize(wanted);
-    for (const auto& entry : list) {
-        if (Normalize(entry.key) == key) {
-            return &entry;
-        }
-    }
-    return nullptr;
-}
-
 // What the assistant reads of an entry, after its key.
-constexpr const char* AboutOf(const Station& station) { return station.name; }
-constexpr const char* AboutOf(const Podcast& podcast) { return podcast.about; }
+const char* AboutOf(const Station& station) { return station.name; }
+const char* AboutOf(const Podcast& podcast) { return podcast.about; }
 
-// Voice models take 1024 characters of a tool's description and the server
-// cuts the rest: a longer list would lose its last entries unseen.
-constexpr size_t kMaxListChars = 1024 - 340;  // 340 for the text around it
+// A required parameter that picks an entry of a list by its key.
 template <typename T, size_t N>
-consteval size_t ListChars(const T (&list)[N]) {
-    size_t chars = 0;
+Property ChoiceOf(const char* name, const T (&list)[N], std::string description) {
+    std::vector<std::string> keys;
     for (const auto& entry : list) {
-        chars += 5;  // "\n- " and ": "
-        for (const char* text : {entry.key, AboutOf(entry)}) {
-            for (; *text != 0; text++) {
-                chars += (*text & 0xC0) != 0x80;  // UTF-8: not a continuation byte
-            }
-        }
+        keys.push_back(entry.key);
+        description += "\n- ";
+        description += entry.key;
+        description += ": ";
+        description += AboutOf(entry);
     }
-    return chars;
+    return Property(name, kPropertyTypeString)
+        .SetDescription(description)
+        .SetEnum(std::move(keys));
 }
-static_assert(ListChars(kStations) <= kMaxListChars);
-static_assert(ListChars(kPodcasts) <= kMaxListChars);
 
+// The entry chosen with ChoiceOf, whose enum lets no other key through.
 template <typename T, size_t N>
-std::string ListOf(const T (&list)[N]) {
-    std::string text;
-    for (const auto& entry : list) {
-        text += "\n- ";
-        text += entry.key;
-        text += ": ";
-        text += AboutOf(entry);
-    }
-    return text;
+const T& Chosen(const T (&list)[N], const Property& choice) {
+    const auto& key = choice.value<std::string>();
+    return *std::find_if(std::begin(list), std::end(list),
+                         [&key](const T& entry) { return key == entry.key; });
 }
 
 MediaTrack StationTrack(const Station& station) {
@@ -179,13 +152,12 @@ MediaTrack SkippedTrack(int step) {
     return track;
 }
 
-// Firmware is built without C++ exceptions: errors go back as text.
-// The track starts once the device is idle: in a conversation, that is
-// after the assistant's reply.
-std::string Start(MediaTrack track) {
+// The track starts once the device is idle: in a conversation, that is after
+// the assistant's reply.
+ToolResult Start(MediaTrack track) {
     std::string title = track.title;
     if (!MediaPlayer::GetInstance().Play(std::move(track))) {
-        return "Not played: the URL must start with http:// or https://.";
+        return std::unexpected("Not played: the URL must start with http:// or https://.");
     }
     if (Application::GetInstance().GetDeviceState() != kDeviceStateIdle) {
         MediaPlayer::GetInstance().EndConversationAfterReply();
@@ -196,130 +168,182 @@ std::string Start(MediaTrack track) {
     return "Playing \"" + title + "\".";
 }
 
+// The search takes seconds, and the main task must not wait for it: the tool
+// answers once the song is found, or with what there is instead.
+void PlayFromZing(const PropertyList& properties, ToolReply reply) {
+    const uint32_t session = MediaPlayer::GetInstance().session();
+    const bool talking = !Application::GetInstance().CanEnterSleepMode();
+    auto done = [reply, session, talking](ZingResult found) {
+        Application::GetInstance().Schedule([reply, session, talking, found = std::move(found)]() {
+            if (!found) {
+                reply(found.error());
+                return;
+            }
+            // Meanwhile the user may have stopped the music, put on something
+            // else or ended the conversation: a song must not start then.
+            if (MediaPlayer::GetInstance().session() != session ||
+                (talking && Application::GetInstance().CanEnterSleepMode())) {
+                reply("Not played: the user went on to something else during the search.");
+                return;
+            }
+            MediaTrack track;
+            track.url = found->url;
+            track.title = found->title + " - " + found->artist;
+            track.lyrics_url = found->lyrics_url;
+            track.duration_s = found->duration_s;
+            reply(Start(std::move(track)));
+        });
+    };
+    if (!ZingMusic::GetInstance().Find(properties["title"].value<std::string>(),
+                                       properties["artist"].value<std::string>(),
+                                       std::move(done))) {
+        reply("Not played: another search is still running.");
+    }
+}
+
+ToolResult Control(const std::string& action) {
+    auto& player = MediaPlayer::GetInstance();
+    const bool playing = !player.GetTrack().url.empty();
+    if (action == "stop") {
+        player.Stop();  // even with nothing on: it also calls off a song search
+        return std::string(playing ? "Stopped." : "Nothing was playing.");
+    }
+    if (!playing) {
+        return std::string("Nothing is playing.");
+    }
+    if (action == "pause") {
+        player.SetPaused(true);
+        return std::string("Paused. It stays paused after this conversation.");
+    }
+    if (action == "resume") {
+        player.SetPaused(false);
+        if (Application::GetInstance().GetDeviceState() != kDeviceStateIdle) {
+            player.EndConversationAfterReply();
+        }
+        return std::string("It goes on once this conversation ends. Keep the reply short.");
+    }
+    auto track = SkippedTrack(action == "next" ? 1 : -1);
+    if (track.url.empty()) {
+        return std::string("This is a single song or link: there is nothing to skip to.");
+    }
+    return Start(std::move(track));
+}
+
+ToolResult Status() {
+    auto status = MediaPlayer::GetInstance().GetStatus();
+    auto json = cJSON_CreateObject();
+    cJSON_AddStringToObject(json, "state", MediaStateName(status.state));
+    if (status.state != MediaState::kStopped) {
+        cJSON_AddStringToObject(json, "title", status.title.c_str());
+        if (!status.source.empty()) {
+            cJSON_AddStringToObject(json, "show", status.source.c_str());
+        }
+        if (status.duration_ms != 0) {
+            cJSON_AddNumberToObject(json, "duration_s", status.duration_ms / 1000);
+        }
+        cJSON_AddBoolToObject(json, "live", status.live);
+        cJSON_AddBoolToObject(json, "user_paused", status.user_paused);
+        cJSON_AddNumberToObject(json, "position_s", status.position_ms / 1000);
+    }
+    return json;
+}
+
 }  // namespace
 
 void RegisterMediaTools() {
     auto& mcp = McpServer::GetInstance();
 
-    mcp.AddTool(
-        "self.radio.play",
-        "Play a live radio station on the device speaker: Voice of Vietnam (VOV) news, talk and "
-        "traffic, or a music station. For music of a kind without a song title, pick the "
-        "station that fits. Stations:" + ListOf(kStations) +
-            "\nSaying the wake word pauses the radio for a conversation; it rejoins live "
-            "afterwards.",
-        PropertyList({Property("station", kPropertyTypeString)}),
-        [](const PropertyList& properties) -> ReturnValue {
-            auto station = Find(kStations, properties["station"].value<std::string>());
-            if (station == nullptr) {
-                return std::string("Unknown station. Stations:") + ListOf(kStations);
-            }
-            return Start(StationTrack(*station));
-        });
+    if (kZingEnabled) {
+        mcp.AddAsyncTool(
+            "self.media.play_song",
+            "Play a song by its title on the device, from Zing MP3, with synced lyrics if it has "
+            "them. Use it whenever the user names a song; for a kind of music without a title use "
+            "self.media.play_radio. The search takes a few seconds. If the song is not there or "
+            "not free, the result says so and may list others: ask the user which one, then call "
+            "this again with that title and artist.",
+            PropertyList({
+                Property("title", kPropertyTypeString)
+                    .SetDescription("The title as it is officially written, with Vietnamese "
+                                    "accents, such as \"Diễm Xưa\". Correct what speech "
+                                    "recognition may have misheard."),
+                Property("artist", kPropertyTypeString, std::string(""))
+                    .SetDescription("The singer, only if the user named one. Default: empty, any "
+                                    "singer."),
+            }),
+            PlayFromZing);
+    }
 
-    mcp.AddTool(
-        "self.podcast.play",
-        "Play an episode of a Vietnamese podcast on the device speaker: news bulletins, talk or "
-        "stories, recorded. For a live broadcast use self.radio.play. Shows:" + ListOf(kPodcasts) +
-            "\nepisode 1 is the newest, 2 the one before it. Its title shows on the screen and, "
-            "once it plays, in self.music.get_status. A conversation pauses it; it goes on "
-            "afterwards.",
-        PropertyList({Property("show", kPropertyTypeString),
-                      Property("episode", kPropertyTypeInteger, 1, 1, 50)}),
-        [](const PropertyList& properties) -> ReturnValue {
-            auto show = Find(kPodcasts, properties["show"].value<std::string>());
-            if (show == nullptr) {
-                return std::string("Unknown show. Shows:") + ListOf(kPodcasts);
-            }
-            MediaTrack track;
-            track.url = show->url;
-            track.title = show->name;
-            track.episode = properties["episode"].value<int>() - 1;
-            track.follow = show->follow;
-            track.in_list = true;
-            return Start(std::move(track));
-        });
-
-    mcp.AddTool(
-        "self.music.play_url",
-        "Play an audio stream from a URL on the device speaker: an MP3 or AAC file or a "
-        "live stream over HTTP(S), HLS (.m3u8) included, or the newest episode of a podcast's RSS "
-        "link. Pass lyrics_url, an LRC file, to show the synced lyrics. A conversation "
-        "pauses the music; it goes on afterwards.",
-        PropertyList({
-            Property("url", kPropertyTypeString),
-            Property("title", kPropertyTypeString, std::string("")),
-            Property("lyrics_url", kPropertyTypeString, std::string("")),
-        }),
-        [](const PropertyList& properties) -> ReturnValue {
-            MediaTrack track;
-            track.url = properties["url"].value<std::string>();
-            track.title = properties["title"].value<std::string>();
-            track.lyrics_url = properties["lyrics_url"].value<std::string>();
-            return Start(std::move(track));
-        });
-
-    mcp.AddTool(
-        "self.music.control",
-        "Control the music, radio or podcast on the device: pause keeps the place until resume; "
-        "next and previous go to another radio station or podcast episode, next being the older "
-        "episode. To end it use self.music.stop.",
-        PropertyList({Property("action", kPropertyTypeString)}),
-        [](const PropertyList& properties) -> ReturnValue {
-            auto& player = MediaPlayer::GetInstance();
-            const auto action = Normalize(properties["action"].value<std::string>());
-            if (player.GetTrack().url.empty()) {
-                return std::string("Nothing is playing.");
-            }
-            if (action == "PAUSE") {
-                player.SetPaused(true);
-                return std::string("Paused. It stays paused after this conversation.");
-            }
-            if (action == "RESUME") {
-                player.SetPaused(false);
-                if (Application::GetInstance().GetDeviceState() != kDeviceStateIdle) {
-                    player.EndConversationAfterReply();
-                }
-                return std::string("It goes on once this conversation ends. Keep the reply short.");
-            }
-            if (action != "NEXT" && action != "PREVIOUS") {
-                return std::string("Unknown action: use pause, resume, next or previous.");
-            }
-            auto track = SkippedTrack(action == "NEXT" ? 1 : -1);
-            if (track.url.empty()) {
-                return std::string("This is a single link: there is nothing to skip to.");
-            }
-            return Start(std::move(track));
-        });
-
-    mcp.AddTool("self.music.stop", "Stop the music, radio or podcast playing on the device.",
-                PropertyList(), [](const PropertyList&) -> ReturnValue {
-                    MediaPlayer::GetInstance().Stop();
-                    return true;
+    mcp.AddTool("self.media.play_radio",
+                "Play a live radio station on the device: Voice of Vietnam (VOV) news, talk and "
+                "traffic, Hà Nội radio, or a music station. Also for a kind of music without a "
+                "song title: pick the station that fits. For recorded news bulletins, talk or "
+                "stories use self.media.play_podcast.",
+                PropertyList({ChoiceOf("station", kStations, "The station to play:")}),
+                [](const PropertyList& properties) -> ToolResult {
+                    return Start(StationTrack(Chosen(kStations, properties["station"])));
                 });
 
-    mcp.AddTool("self.music.get_status",
-                "What the device is playing: the title, whether it is live radio, and the "
-                "state (stopped, buffering, playing or paused). A conversation pauses it; it goes "
-                "on afterwards unless user_paused.",
-                PropertyList(), [](const PropertyList&) -> ReturnValue {
-                    auto status = MediaPlayer::GetInstance().GetStatus();
-                    auto json = cJSON_CreateObject();
-                    cJSON_AddStringToObject(json, "state", MediaStateName(status.state));
-                    if (status.state != MediaState::kStopped) {
-                        cJSON_AddStringToObject(json, "title", status.title.c_str());
-                        if (!status.source.empty()) {
-                            cJSON_AddStringToObject(json, "show", status.source.c_str());
-                        }
-                        if (status.duration_ms != 0) {
-                            cJSON_AddNumberToObject(json, "duration_s", status.duration_ms / 1000);
-                        }
-                        cJSON_AddBoolToObject(json, "live", status.live);
-                        cJSON_AddBoolToObject(json, "user_paused", status.user_paused);
-                        cJSON_AddNumberToObject(json, "position_s", status.position_ms / 1000);
-                    }
-                    return json;
+    mcp.AddTool("self.media.play_podcast",
+                "Play an episode of a Vietnamese podcast on the device: recorded news bulletins, "
+                "talk or stories. For a live broadcast use self.media.play_radio. The episode's "
+                "own title is in self.media.get_status once it plays.",
+                PropertyList({
+                    ChoiceOf("show", kPodcasts, "The podcast to play:"),
+                    Property("episode", kPropertyTypeInteger, 1, 1, 50)
+                        .SetDescription("1 is the newest episode, 2 the one before it, and so on. "
+                                        "Default: 1."),
+                }),
+                [](const PropertyList& properties) -> ToolResult {
+                    const auto& show = Chosen(kPodcasts, properties["show"]);
+                    MediaTrack track;
+                    track.url = show.url;
+                    track.title = show.name;
+                    track.episode = properties["episode"].value<int>() - 1;
+                    track.follow = show.follow;
+                    track.in_list = true;
+                    return Start(std::move(track));
                 });
+
+    mcp.AddTool("self.media.play_url",
+                "Play an audio link on the device: an MP3 or AAC file, a live stream, HLS (.m3u8) "
+                "included, or the newest episode of a podcast's RSS feed. Only for a link the user "
+                "or a tool gave you, never one you made up.",
+                PropertyList({
+                    Property("url", kPropertyTypeString)
+                        .SetDescription("The full http:// or https:// link."),
+                    Property("title", kPropertyTypeString, std::string(""))
+                        .SetDescription("What the screen shows as its title. Default: empty."),
+                    Property("lyrics_url", kPropertyTypeString, std::string(""))
+                        .SetDescription("A link to its synced lyrics, an LRC file. Default: empty, "
+                                        "no lyrics."),
+                }),
+                [](const PropertyList& properties) -> ToolResult {
+                    MediaTrack track;
+                    track.url = properties["url"].value<std::string>();
+                    track.title = properties["title"].value<std::string>();
+                    track.lyrics_url = properties["lyrics_url"].value<std::string>();
+                    return Start(std::move(track));
+                });
+
+    mcp.AddTool("self.media.control",
+                "Pause, resume, skip or stop the song, radio or podcast on the device.",
+                PropertyList({
+                    Property("action", kPropertyTypeString)
+                        .SetDescription("pause keeps the place, also after this conversation, "
+                                        "until resume. next and previous go to another radio "
+                                        "station or podcast episode, next being the older "
+                                        "episode. stop ends it.")
+                        .SetEnum({"pause", "resume", "next", "previous", "stop"}),
+                }),
+                [](const PropertyList& properties) -> ToolResult {
+                    return Control(properties["action"].value<std::string>());
+                });
+
+    mcp.AddTool("self.media.get_status",
+                "Read what the device is playing: the title, the state (stopped, buffering, "
+                "playing or paused), the position, and whether it is live radio. A conversation "
+                "pauses it by itself and it goes on afterwards, unless user_paused is true.",
+                PropertyList(), [](const PropertyList&) -> ToolResult { return Status(); });
 }
 
 bool SkipMedia(int step) {

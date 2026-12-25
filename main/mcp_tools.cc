@@ -239,24 +239,19 @@ void McpServer::AddCommonTools() {
     // Custom tools must be added in the board's InitializeTools function.
 
     AddTool("self.get_device_status",
-            "Provides the real-time information of the device, including the current status of the "
-            "audio speaker, screen, battery, network, and why the device last restarted.\n"
-            "Use this tool for: \n"
-            "1. Answering questions about current condition (e.g. what is the current volume of "
-            "the audio speaker?)\n"
-            "2. Answering why the device rebooted or restarted - whether it was powered on, "
-            "reset by its button, or crashed. This is about the device, not about the "
-            "conversation.\n"
-            "3. As the first step to control the device (e.g. turn up / down the volume of the "
-            "audio speaker, etc.)",
+            "Read the device's current state: speaker volume, screen brightness and theme, battery, "
+            "network, and why it last restarted (powered on, reset by its button, or crashed). Use "
+            "it when the user asks about one of these, or before a relative change such as louder "
+            "or dimmer.",
             PropertyList(), [&board](const PropertyList& properties) -> ReturnValue {
                 return board.GetDeviceStatusJson();
             });
 
     AddTool("self.audio_speaker.set_volume",
-            "Set the volume of the audio speaker. If the current volume is unknown, you must call "
-            "`self.get_device_status` tool first and then call this tool.",
-            PropertyList({Property("volume", kPropertyTypeInteger, 0, 100)}),
+            "Set the speaker volume. For a relative change such as louder or quieter, read the "
+            "current volume with self.get_device_status first.",
+            PropertyList({Property("volume", kPropertyTypeInteger, 0, 100)
+                              .SetDescription("In percent: 0 is mute, 100 is the loudest.")}),
             [&board](const PropertyList& properties) -> ReturnValue {
                 auto codec = board.GetAudioCodec();
                 codec->SetOutputVolume(properties["volume"].value<int>());
@@ -265,8 +260,11 @@ void McpServer::AddCommonTools() {
 
     auto backlight = board.GetBacklight();
     if (backlight) {
-        AddTool("self.screen.set_brightness", "Set the brightness of the screen.",
-                PropertyList({Property("brightness", kPropertyTypeInteger, 0, 100)}),
+        AddTool("self.screen.set_brightness",
+                "Set the screen brightness. For a relative change such as brighter or dimmer, read "
+                "the current brightness with self.get_device_status first.",
+                PropertyList({Property("brightness", kPropertyTypeInteger, 0, 100)
+                                  .SetDescription("In percent: 100 is the brightest.")}),
                 [backlight](const PropertyList& properties) -> ReturnValue {
                     uint8_t brightness =
                         static_cast<uint8_t>(properties["brightness"].value<int>());
@@ -278,9 +276,8 @@ void McpServer::AddCommonTools() {
 #ifdef HAVE_LVGL
     auto display = board.GetDisplay();
     if (display && display->GetTheme() != nullptr) {
-        AddTool("self.screen.set_theme",
-                "Set the theme of the screen. The theme can be `light` or `dark`.",
-                PropertyList({Property("theme", kPropertyTypeString)}),
+        AddTool("self.screen.set_theme", "Set the color theme of the screen.",
+                PropertyList({Property("theme", kPropertyTypeString).SetEnum({"light", "dark"})}),
                 [display](const PropertyList& properties) -> ReturnValue {
                     auto theme_name = properties["theme"].value<std::string>();
                     auto& theme_manager = LvglThemeManager::GetInstance();
@@ -375,8 +372,9 @@ void McpServer::AddUserOnlyTools() {
         "self.upgrade_firmware",
         "Upgrade firmware from a specific URL. This will download and install the firmware, then "
         "reboot the device.",
-        PropertyList({Property("url", kPropertyTypeString,
-                               "The URL of the firmware binary file to download and install")}),
+        PropertyList({Property("url", kPropertyTypeString)
+                          .SetDescription(
+                              "The URL of the firmware binary file to download and install")}),
         [this](const PropertyList& properties) -> ReturnValue {
             auto url = properties["url"].value<std::string>();
             ESP_LOGI(TAG, "User requested firmware upgrade from URL: %s", url.c_str());

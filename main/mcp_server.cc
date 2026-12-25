@@ -72,6 +72,11 @@ void McpServer::AddTool(const std::string& name, const std::string& description,
     AddTool(std::make_unique<McpTool>(name, description, properties, callback));
 }
 
+void McpServer::AddAsyncTool(const std::string& name, const std::string& description,
+                             const PropertyList& properties, AsyncToolCallback callback) {
+    AddTool(std::make_unique<McpTool>(name, description, properties, std::move(callback)));
+}
+
 void McpServer::AddUserOnlyTool(const std::string& name, const std::string& description,
                                 const PropertyList& properties, ToolCallback callback) {
     auto tool = std::make_unique<McpTool>(name, description, properties, std::move(callback));
@@ -446,18 +451,28 @@ void McpServer::DoToolCall(McpRequestContext context, std::shared_ptr<McpTool> t
     Application::GetInstance().Schedule([this, context = std::move(context), tool = std::move(tool),
                                          arguments = std::move(arguments),
                                          response_sender = std::move(response_sender)]() {
-        auto result = tool->Call(arguments, context);
-        if (!result) {
-            if (context.modern) {
-                std::string error = "{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":";
-                error += JsonString(result.error().c_str());
-                error += "}]}";
-                ReplyResult(context, error, response_sender);
-            } else {
-                ReplyError(context, result.error(), response_sender);
+        auto reply = [this, context,
+                      response_sender](const std::expected<std::string, std::string>& result) {
+            if (!result) {
+                if (context.modern) {
+                    std::string error =
+                        "{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":";
+                    error += JsonString(result.error().c_str());
+                    error += "}]}";
+                    ReplyResult(context, error, response_sender);
+                } else {
+                    ReplyError(context, result.error(), response_sender);
+                }
+                return;
             }
+            ReplyResult(context, *result, response_sender);
+        };
+        if (tool->is_async()) {
+            tool->CallAsync(arguments, [context, reply](ToolResult result) {
+                reply(McpTool::Serialize(std::move(result), context));
+            });
             return;
         }
-        ReplyResult(context, *result, response_sender);
+        reply(tool->Call(arguments, context));
     });
 }

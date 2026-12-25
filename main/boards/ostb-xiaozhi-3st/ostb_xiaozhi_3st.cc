@@ -253,7 +253,6 @@ private:
                     });
                 },
         });
-        RegisterMediaTools();
     }
 
     // The idle clock's weather. It is fetched only while someone can see it:
@@ -267,29 +266,6 @@ private:
                 },
             .on_update = [this]() { display_->RefreshWeather(); },
         });
-
-        McpServer::GetInstance().AddTool(
-            "self.weather.set_city",
-            "Set the city whose weather the idle clock shows. Give the full official name, for "
-            "example \"Đà Nẵng\" or \"Thành phố Hồ Chí Minh\"; for a ward, a district or a small "
-            "town, give its province instead. An empty city goes back to finding the place from "
-            "the device's internet address. Tell the user the place in the result.",
-            PropertyList({Property("city", kPropertyTypeString, std::string(""))}),
-            [](const PropertyList& properties) -> ToolResult {
-                const std::string city = properties["city"].value<std::string>();
-                const std::string found = WeatherService::GetInstance().SetCity(city);
-                if (!found.empty()) {
-                    return "The clock now shows the weather in " + found + ".";
-                }
-                if (city.empty()) {
-                    return "No city is set. The device finds the place from its internet address, "
-                           "which can be the wrong city.";
-                }
-                return "\"" + city +
-                       "\" is not on the device's list of Vietnamese cities. It is looked up online "
-                       "after this conversation, and may not be found or may be another place of "
-                       "that name: the weather page shows which one.";
-            });
     }
 
     void InitializeBattery() {
@@ -542,18 +518,59 @@ private:
             []() { return !AlarmService::GetInstance().IsRinging(); });
     }
 
-    void InitializeScreenTools() {
+    // This board's tools, after the ones every board has (McpServer::AddCommonTools). The
+    // assistant sees them in this order: by group, the ones used most first.
+    void InitializeTools() {
+        RegisterMediaTools();
+        AlarmService::GetInstance().RegisterTools();
+        AddWeatherTool();
+        AddQrTool();
+        AddWifiTool();
+    }
+
+    void AddWeatherTool() {
+        McpServer::GetInstance().AddTool(
+            "self.weather.set_city",
+            "Set the city whose weather the device's clock shows. It only changes the clock: it "
+            "does not tell you the weather. Tell the user the place in the result.",
+            PropertyList({
+                Property("city", kPropertyTypeString, std::string(""))
+                    .SetDescription("The full official name, such as \"Đà Nẵng\" or \"Thành phố Hồ "
+                                    "Chí Minh\"; for a ward, a district or a small town, its "
+                                    "province. Default: empty, which finds the place from the "
+                                    "device's internet address."),
+            }),
+            [](const PropertyList& properties) -> ToolResult {
+                const std::string city = properties["city"].value<std::string>();
+                const std::string found = WeatherService::GetInstance().SetCity(city);
+                if (!found.empty()) {
+                    return "The clock now shows the weather in " + found + ".";
+                }
+                if (city.empty()) {
+                    return "No city is set. The device finds the place from its internet address, "
+                           "which can be the wrong city.";
+                }
+                return "\"" + city +
+                       "\" is not on the device's list of Vietnamese cities. It is looked up online "
+                       "after this conversation, and may not be found or may be another place of "
+                       "that name: the weather page shows which one.";
+            });
+    }
+
+    void AddQrTool() {
         McpServer::GetInstance().AddTool(
             "self.screen.show_qr",
             "Show a web link as a QR code on the device's screen, for the user to open on their "
             "phone: a page, a form, a map. Use it when the user asks for a link or needs to open "
-            "one. Only http and https links the user or a tool gave you, never one you made up, and "
-            "not for payment codes. The title says in a few words what the link is. The code stays "
-            "for two minutes or until the user swipes it away. For a Wi-Fi QR code use "
-            "self.system.reconfigure_wifi instead.",
+            "one, but not for payment codes. The code stays for two minutes or until the user "
+            "swipes it away. For the Wi-Fi QR code use self.system.reconfigure_wifi.",
             PropertyList({
-                Property("url", kPropertyTypeString),
-                Property("title", kPropertyTypeString, std::string("")),
+                Property("url", kPropertyTypeString)
+                    .SetDescription("The full http:// or https:// link, one the user or a tool "
+                                    "gave you, never one you made up."),
+                Property("title", kPropertyTypeString, std::string(""))
+                    .SetDescription("What the link is, in a few words. Default: empty, a general "
+                                    "line."),
             }),
             [this](const PropertyList& properties) -> ToolResult {
                 const auto url = properties["url"].value<std::string>();
@@ -578,7 +595,7 @@ private:
     }
 
     // For a new network, by voice while the old one still works.
-    void InitializeSystemTools() {
+    void AddWifiTool() {
         McpServer::GetInstance().AddTool(
             "self.system.reconfigure_wifi",
             "Put the device in Wi-Fi setup mode to change its network. The screen then shows the "
@@ -587,7 +604,7 @@ private:
             "conversation ends at once and the device stays offline until setup is done on the "
             "phone, or for about ten minutes if nobody does it, so first tell the user this and get "
             "a clear yes.",
-            PropertyList(), [this](const PropertyList&) -> ReturnValue {
+            PropertyList(), [this](const PropertyList&) -> ToolResult {
                 EnterWifiConfigMode();
                 return true;
             });
@@ -692,8 +709,7 @@ public:
         InitializeWeather();
         InitializeMedia();
         InitializeAlarms();
-        InitializeScreenTools();
-        InitializeSystemTools();
+        InitializeTools();
     }
 
     Cst816x *GetTouchpad() {

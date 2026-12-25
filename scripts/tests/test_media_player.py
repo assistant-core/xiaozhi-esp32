@@ -14,6 +14,7 @@ HEADERS = {
 #pragma once
 #include <cstdint>
 using TickType_t = uint32_t;
+using UBaseType_t = unsigned;
 constexpr TickType_t portMAX_DELAY = 0xFFFFFFFF;
 constexpr int pdTRUE = 1;
 #define pdMS_TO_TICKS(ms) (ms)

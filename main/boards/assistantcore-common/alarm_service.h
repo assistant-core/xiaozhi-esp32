@@ -41,8 +41,10 @@ public:
     AlarmService(const AlarmService&) = delete;
     AlarmService& operator=(const AlarmService&) = delete;
 
-    // Reads the saved alarms and adds the tools. Call once.
+    // Reads the saved alarms. Call once.
     void Initialize(Config config);
+    // Adds the self.alarm.* tools.
+    void RegisterTools();
 
     // Every key and touch asks this first: true means it only silenced the
     // ring and should do nothing else. Any task.
@@ -84,7 +86,10 @@ private:
     void PlayRing();
     void Save();
     void Publish();
-    void AddTools();
+    // One each, as all their parameters in one function outgrow its stack frame limit.
+    void AddSetTool();
+    void AddListTool();
+    void AddCancelTool();
 };
 
 #endif  // ALARM_SERVICE_H

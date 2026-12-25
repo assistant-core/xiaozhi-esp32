@@ -1,9 +1,8 @@
 #ifndef MEDIA_TOOLS_H
 #define MEDIA_TOOLS_H
 
-// MCP tools for MediaPlayer: play a stream URL, play a built-in radio
-// station (VOV, music) or podcast (VOV, VnExpress), stop. Call once, after
-// MediaPlayer::Initialize.
+// The self.media.* tools for MediaPlayer: a song by name (Zing MP3), a built-in
+// radio station or podcast, or a link, and their control. Call once.
 void RegisterMediaTools();
 
 // From a station or podcast episode to the next one, or with step -1 to the

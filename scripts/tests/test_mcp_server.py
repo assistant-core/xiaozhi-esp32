@@ -241,6 +241,7 @@ class McpServerTest(unittest.TestCase):
             #include "press_to_talk_mcp_tool.h"
             #include "board.h"
             #include "nvs.h"
+            static std::vector<std::function<void()>> held;
             int main(int argc, char** argv) {
                 auto& server = McpServer::GetInstance();
                 const std::string mode = argc > 2 ? argv[2] : "";
@@ -263,6 +264,27 @@ class McpServerTest(unittest.TestCase):
                             char text[32];
                             snprintf(text, sizeof(text), "%g", args["value"].value<double>());
                             return std::string(text);
+                        });
+                    // "later" answers from another task, after the call returned.
+                    server.AddAsyncTool("test.async", "Answer later",
+                        PropertyList({Property("text", kPropertyTypeString),
+                                      Property("fail", kPropertyTypeBoolean, false),
+                                      Property("later", kPropertyTypeBoolean, true)}),
+                        [](const PropertyList& args, ToolReply reply) {
+                            auto answer = [reply, text = args["text"].value<std::string>(),
+                                           fail = args["fail"].value<bool>()] {
+                                if (fail) reply(std::unexpected(text)); else reply(text);
+                            };
+                            if (args["later"].value<bool>()) held.push_back(answer); else answer();
+                        });
+                    server.AddTool("test.enum", "Return the choice",
+                        PropertyList({Property("color", kPropertyTypeString)
+                                          .SetDescription("Which \"color\"")
+                                          .SetEnum({"red", "đỏ"}),
+                                      Property("size", kPropertyTypeInteger, 1, 1, 3)
+                                          .SetDescription("Default: 1")}),
+                        [](const PropertyList& args) -> ToolResult {
+                            return args["color"].value<std::string>();
                         });
                     server.AddTool("test.image", "Return image", PropertyList(),
                         [](const PropertyList&) -> ToolResult {
@@ -329,6 +351,7 @@ class McpServerTest(unittest.TestCase):
                     if (mode == "firecrawl-boot") saved_firecrawl_key = "fc-host-test";
                     server.AddCommonTools();
                 }
+                if (mode == "user-tools") server.AddUserOnlyTools();
                 McpServer::ResponseSender sender;
                 if (argc > 1 && std::string(argv[1]) == "custom-sender") {
                     sender = [](const std::string& payload) {
@@ -337,6 +360,13 @@ class McpServerTest(unittest.TestCase):
                 }
                 std::string request;
                 while (std::getline(std::cin, request)) {
+                    if (request == ":answer") {  // the last call first
+                        while (!held.empty()) {
+                            held.back()();
+                            held.pop_back();
+                        }
+                        continue;
+                    }
                     if (request == ":set-key" || request == ":clear-key") {
                         if (McpTools::SaveTavilyApiKey(request == ":set-key" ? "tvly-host-test" : "") !=
                             ESP_OK) std::abort();
@@ -416,6 +446,47 @@ class McpServerTest(unittest.TestCase):
                     request = self.call(42, "test.error", {"message": message})
                     response, = self.responses([request], custom_sender)
                     self.assert_error(response, 42, -32603, message)
+
+    def test_async_tool_answers_later(self):
+        # Out of order, with other calls in between: each answer keeps its own request's id.
+        got = self.responses([
+            self.call(1, "test.async", {"text": "one"}),
+            self.call("b", "test.async", {"text": "bài \"hai\"", "fail": True}),
+            self.call(3, "test.integer", {"value": 5}),
+            self.call(4, "test.async", {"text": "now", "later": False}),
+            ":answer",
+        ], expected_count=4)
+        self.assertEqual([response["id"] for response in got], [3, 4, "b", 1])
+        self.assertEqual(got[1]["result"]["content"], [{"type": "text", "text": "now"}])
+        self.assert_error(got[2], "b", -32603, 'bài "hai"')
+        self.assertEqual(got[3]["result"],
+                         {"content": [{"type": "text", "text": "one"}], "isError": False})
+
+    def test_enum_and_parameter_descriptions(self):
+        listing, chosen, other, case = self.responses([
+            self.modern(1),
+            self.call(2, "test.enum", {"color": "đỏ"}),
+            self.call(3, "test.enum", {"color": "blue"}),
+            self.call(4, "test.enum", {"color": "RED"}),
+        ])
+        tool, = [tool for tool in listing["result"]["tools"] if tool["name"] == "test.enum"]
+        self.assertEqual(tool["inputSchema"], {
+            "type": "object",
+            "properties": {
+                "color": {"description": 'Which "color"', "type": "string", "enum": ["red", "đỏ"]},
+                "size": {"description": "Default: 1", "type": "integer", "default": 1,
+                         "minimum": 1, "maximum": 3},
+            },
+            "required": ["color"],
+        })
+        self.assertEqual(chosen["result"]["content"][0]["text"], "đỏ")
+        for response in (other, case):
+            self.assert_error(response, response["id"], -32602,
+                              "Property 'color': must be one of red, đỏ")
+
+    def test_upgrade_needs_a_url(self):
+        response, = self.responses([self.call(1, "self.upgrade_firmware", {})], mode="user-tools")
+        self.assert_error(response, 1, -32602, "Missing required argument: url")
 
     def test_real_press_to_talk_error_and_subsequent_success(self):
         mode = '"press_to_talk"'

@@ -3,13 +3,13 @@
 #include "assets/lang_config.h"
 #include "board.h"
 #include "settings.h"
+#include "url_encode.h"
 #include "vietnam_cities.h"
 
 #include <cJSON.h>
 #include <esp_log.h>
 #include <esp_timer.h>
 
-#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -37,21 +37,6 @@ struct JsonDeleter {
     void operator()(cJSON* json) const { cJSON_Delete(json); }
 };
 using JsonPtr = std::unique_ptr<cJSON, JsonDeleter>;
-
-std::string UrlEncode(const std::string& value) {
-    static constexpr char kHex[] = "0123456789ABCDEF";
-    std::string out;
-    for (unsigned char c : value) {
-        if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') {
-            out += static_cast<char>(c);
-        } else {
-            out += '%';
-            out += kHex[c >> 4];
-            out += kHex[c & 0x0F];
-        }
-    }
-    return out;
-}
 
 bool HttpGet(const std::string& url, std::string* body) {
     auto network = Board::GetInstance().GetNetwork();

@@ -293,14 +293,14 @@ class WeatherServiceTest(unittest.TestCase):
             self.assertEqual(run.returncode, 0, run.stderr)
 
     def test_vietnam_cities(self):
-        self.run_cpp(source("vietnam_cities.h", "vietnam_cities.cc"), CITIES)
+        self.run_cpp(source("vietnamese_text.h", "vietnamese_text.cc", "vietnam_cities.h", "vietnam_cities.cc"), CITIES)
 
     def test_places(self):
-        self.run_cpp(source("vietnam_cities.h", "vietnam_cities.cc", "weather_service.h",
+        self.run_cpp(source("vietnamese_text.h", "vietnamese_text.cc", "vietnam_cities.h", "vietnam_cities.cc", "url_encode.h", "weather_service.h",
                             "weather_service.cc"), PLACES)
 
     def test_forecast(self):
-        self.run_cpp(source("vietnam_cities.h", "vietnam_cities.cc", "weather_service.h",
+        self.run_cpp(source("vietnamese_text.h", "vietnamese_text.cc", "vietnam_cities.h", "vietnam_cities.cc", "url_encode.h", "weather_service.h",
                             "weather_service.cc"), FORECAST)
 
 

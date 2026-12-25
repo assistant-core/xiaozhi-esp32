@@ -190,7 +190,7 @@ void MediaPlayer::Restart(const MediaTrack& track, uint32_t session) {
 void MediaPlayer::StartLocked(MediaTrack track) {
     track_ = std::move(track);
     title_ = track_.title;
-    duration_ms_ = 0;
+    duration_ms_ = track_.duration_s * 1000;
     lyrics_.clear();
     live_.store(track_.live);
     position_ms_.store(0);

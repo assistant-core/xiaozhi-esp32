@@ -81,10 +81,12 @@ struct Property { std::string name; std::variant<int, std::string> v;
     Property(const char* n, PropertyType, int value, int, int) : name(n), v(value) {}
     Property(const char* n, PropertyType, int, int) : name(n), v(0) {}
     Property(const char* n, PropertyType, std::string value) : name(n), v(value) {}
+    Property& SetDescription(const char*) { return *this; }
     template <typename T> T value() const { return std::get<T>(v); } };
 struct PropertyList { std::vector<Property> list;
     PropertyList() = default;
     PropertyList(std::vector<Property> l) : list(std::move(l)) {}
+    void AddProperty(const Property& p) { list.push_back(p); }
     const Property& operator[](const char* n) const { for (auto& p : list) if (p.name == n) return p; abort(); } };
 struct McpServer {
     struct Tool { PropertyList properties; std::function<ToolResult(const PropertyList&)> call; };
@@ -114,6 +116,7 @@ std::string Text(const ToolResult& r) { CHECK(r.has_value()); return std::get<st
 int main() {
     auto& alarms = AlarmService::GetInstance();
     alarms.Initialize({.wake = []() { wakes++; }, .on_change = nullptr});
+    alarms.RegisterTools();
     // No clock: alarms are refused, timers work.
     CHECK(!Call("self.alarm.set", {{"time", "06:30"}}));
     CHECK(!Call("self.alarm.set"));

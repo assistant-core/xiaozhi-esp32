@@ -53,7 +53,6 @@ void AlarmService::Initialize(Config config) {
         book_.Deserialize(settings.GetString("book"));
     }
     Publish();
-    AddTools();
 
     esp_timer_create_args_t args = {
         .callback = [](void* arg) {
@@ -273,21 +272,39 @@ std::string AlarmService::Describe(const AlarmBook::Alarm& alarm) const {
     return out + ".";
 }
 
-void AlarmService::AddTools() {
-    auto& mcp = McpServer::GetInstance();
+void AlarmService::RegisterTools() {
+    AddSetTool();
+    AddListTool();
+    AddCancelTool();
+}
 
-    mcp.AddTool(
+void AlarmService::AddSetTool() {
+    // Added one by one: a braced list keeps every one on the stack at once.
+    PropertyList parameters;
+    parameters.AddProperty(
+        Property("after_seconds", kPropertyTypeInteger, 0, 0, AlarmBook::kMaxTimerSeconds)
+            .SetDescription("For a timer: the seconds until it rings, such as 600 for 10 "
+                            "minutes. Default: 0, no timer."));
+    parameters.AddProperty(
+        Property("time", kPropertyTypeString, std::string(""))
+            .SetDescription("For an alarm: the local time as 24-hour HH:MM, such as 06:30. "
+                            "Default: empty, no alarm."));
+    parameters.AddProperty(
+        Property("days", kPropertyTypeString, std::string("once"))
+            .SetDescription("For an alarm: once, daily, weekdays, weekends, or a list of days "
+                            "such as mon,wed,fri. Default: once."));
+    parameters.AddProperty(
+        Property("label", kPropertyTypeString, std::string(""))
+            .SetDescription("What it is for, in a few words: the screen shows it when it "
+                            "rings. Default: empty."));
+
+    McpServer::GetInstance().AddTool(
         "self.alarm.set",
-        "Set a countdown timer or an alarm clock on this device. It rings on the device for a "
-        "minute, even without internet. Use it for \"set a 10 minute timer\" or \"wake me at "
-        "6:30\"; it only rings, so a task the assistant must do at a later time does not belong "
-        "here. Give exactly one of after_seconds (a timer) or time (an alarm).",
-        PropertyList({
-            Property("after_seconds", kPropertyTypeInteger, 0, 0, AlarmBook::kMaxTimerSeconds),
-            Property("time", kPropertyTypeString, std::string("")),
-            Property("days", kPropertyTypeString, std::string("once")),
-            Property("label", kPropertyTypeString, std::string("")),
-        }),
+        "Set a countdown timer or an alarm clock on this device, for example \"set a 10 minute "
+        "timer\" or \"wake me at 6:30\". It rings on the device for a minute, even without "
+        "internet. It only rings: a task the assistant must do later does not belong here. Give "
+        "exactly one of after_seconds (a timer) or time (an alarm).",
+        parameters,
         [this](const PropertyList& properties) -> ToolResult {
             const int seconds = properties["after_seconds"].value<int>();
             const auto time = properties["time"].value<std::string>();
@@ -329,32 +346,38 @@ void AlarmService::AddTools() {
             Publish();
             return result;
         });
+}
 
-    mcp.AddTool("self.alarm.list", "List the timers and alarms set on this device.", PropertyList(),
-                [this](const PropertyList&) -> ToolResult {
-                    if (book_.alarms().empty()) {
-                        return std::string("None set.");
-                    }
-                    std::string list;
-                    for (const auto& alarm : book_.alarms()) {
-                        list += Describe(alarm) + "\n";
-                    }
-                    return list;
-                });
+void AlarmService::AddListTool() {
+    McpServer::GetInstance().AddTool(
+        "self.alarm.list", "List the timers and alarms set on this device, with their ids.",
+        PropertyList(), [this](const PropertyList&) -> ToolResult {
+            if (book_.alarms().empty()) {
+                return std::string("None set.");
+            }
+            std::string list;
+            for (const auto& alarm : book_.alarms()) {
+                list += Describe(alarm) + "\n";
+            }
+            return list;
+        });
+}
 
-    mcp.AddTool("self.alarm.cancel",
-                "Cancel a timer or alarm on this device by its id from self.alarm.list. "
-                "0 cancels all of them.",
-                PropertyList({Property("id", kPropertyTypeInteger, 0, 1000)}),
-                [this](const PropertyList& properties) -> ToolResult {
-                    const int id = properties["id"].value<int>();
-                    if (id == 0) {
-                        book_.Clear();
-                    } else if (!book_.Cancel(id)) {
-                        return std::unexpected("No timer or alarm has this id.");
-                    }
-                    Save();
-                    Publish();
-                    return true;
-                });
+void AlarmService::AddCancelTool() {
+    McpServer::GetInstance().AddTool(
+        "self.alarm.cancel", "Cancel one timer or alarm on this device, or all of them.",
+        PropertyList({Property("id", kPropertyTypeInteger, 0, 1000)
+                          .SetDescription("The id from self.alarm.list, or 0 for all.")}),
+        [this](const PropertyList& properties) -> ToolResult {
+            const int id = properties["id"].value<int>();
+            if (id == 0) {
+                book_.Clear();
+            } else if (!book_.Cancel(id)) {
+                return std::unexpected(
+                    "No timer or alarm has this id: read them with self.alarm.list.");
+            }
+            Save();
+            Publish();
+            return std::string("Cancelled.");
+        });
 }
