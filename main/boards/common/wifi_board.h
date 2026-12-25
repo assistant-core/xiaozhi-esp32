@@ -10,6 +10,10 @@ class WifiBoard : public Board {
 protected:
     esp_timer_handle_t connect_timer_ = nullptr;
     bool in_config_mode_ = false;
+    // Set in the constructor of a board whose screen shows the setup hint: the
+    // setup hotspot then has a password. Without a screen nobody could read it.
+    bool setup_password_ = false;
+    bool setup_announced_ = false;  // since the last connection
     NetworkEventCallback network_event_callback_ = nullptr;
 
     virtual std::string GetBoardJson() override;
@@ -27,9 +31,9 @@ protected:
     void TryWifiConnect();
 
     /**
-     * Enter WiFi configuration mode
+     * Enter WiFi configuration mode. on_request: the user asked for it.
      */
-    void StartWifiConfigMode();
+    void StartWifiConfigMode(bool on_request);
 
     /**
      * WiFi connection timeout callback

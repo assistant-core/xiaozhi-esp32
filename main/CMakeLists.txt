@@ -1289,6 +1289,13 @@ if(NOT CMAKE_BUILD_EARLY_EXPANSION)
         $<$<COMPILE_LANG_AND_ID:CXX,GNU>:-fstack-usage>)
 endif()
 
+# The QR generator inside esp_emote_gfx, which is always linked. LVGL's copy
+# (CONFIG_LV_USE_QRCODE) defines the same symbols, so only one can be on.
+if(CONFIG_BOARD_TYPE_OSTB_XIAOZHI_3ST AND NOT CMAKE_BUILD_EARLY_EXPANSION)
+    idf_component_get_property(EMOTE_GFX_DIR espressif2022__esp_emote_gfx COMPONENT_DIR)
+    target_include_directories(${COMPONENT_LIB} PRIVATE "${EMOTE_GFX_DIR}/src/lib/qrcode")
+endif()
+
 # Use target_compile_definitions to define the reported board identity
 # If BOARD_NAME is empty, use BOARD_TYPE
 if(NOT BOARD_NAME)

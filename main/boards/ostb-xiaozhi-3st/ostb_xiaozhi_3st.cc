@@ -12,10 +12,13 @@
 #include "mcp_server.h"
 #include "media_player.h"
 #include "media_tools.h"
+#include "qr_link.h"
 #include "settings.h"
 #include "touch_gesture.h"
 #include "weather_service.h"
 #include "wifi_board.h"
+
+#include <wifi_manager.h>
 
 #include <driver/gpio.h>
 #include <driver/i2c_master.h>
@@ -123,10 +126,21 @@ private:
 };
 
 // The 2.0" panel has rounded corners: keep the icons, the chat text and the
-// low battery warning clear of them.
+// low battery warning clear of them. During Wi-Fi setup it shows the QR code of
+// the setup hotspot.
 class TouchBoardDisplay : public IdleClockDisplay {
 public:
     using IdleClockDisplay::IdleClockDisplay;
+
+    void SetStatus(const char* status) override {
+        IdleClockDisplay::SetStatus(status);
+        RefreshSetupQr();
+    }
+
+    void UpdateStatusBar(bool update_all = false) override {
+        IdleClockDisplay::UpdateStatusBar(update_all);
+        RefreshSetupQr();
+    }
 
     void SetupUI() override {
         IdleClockDisplay::SetupUI();
@@ -153,12 +167,34 @@ public:
         lv_obj_set_width(low_battery_popup_, LV_HOR_RES * 3 / 4);
         lv_obj_align(low_battery_popup_, LV_ALIGN_BOTTOM_MID, 0, -12);
     }
+
+private:
+    // Not during the microphone test, which a double tap starts from setup and
+    // which shows on the screen below.
+    void RefreshSetupQr() {
+        // Asks WifiManager only during setup: a status can be set with the display
+        // locked, and WifiManager may be waiting for an event that needs it.
+        if (Application::GetInstance().GetDeviceState() != kDeviceStateWifiConfiguring) {
+            HideSetupQr();
+            return;
+        }
+        auto& wifi = WifiManager::GetInstance();
+        const SetupHotspot hotspot{wifi.GetApSsid(), wifi.GetApPassword(), wifi.GetApWebUrl()};
+        // Empty until the hotspot is up and once setup has ended.
+        if (hotspot.name.empty() || hotspot.password.empty() || hotspot.url.empty()) {
+            HideSetupQr();
+            return;
+        }
+        ShowSetupQr(hotspot, wifi.GetApClientCount() > 0);
+    }
 };
 
 class OstbXiaozhi3stBoard : public WifiBoard {
 private:
     static constexpr const char* kCannotPlay =
         std::string_view(Lang::CODE).starts_with("vi") ? "Không phát được: " : "Cannot play: ";
+    static constexpr const char* kScanToOpen =
+        std::string_view(Lang::CODE).starts_with("vi") ? "Quét để mở" : "Scan to open";
 
     i2c_master_bus_handle_t i2c_bus_;
     Cst816x *cst816d_ = nullptr;
@@ -460,13 +496,51 @@ private:
             []() { return !AlarmService::GetInstance().IsRinging(); });
     }
 
+    void InitializeScreenTools() {
+        McpServer::GetInstance().AddTool(
+            "self.screen.show_qr",
+            "Show a web link as a QR code on the device's screen, for the user to open on their "
+            "phone: a page, a form, a map. Use it when the user asks for a link or needs to open "
+            "one. Only http and https links the user or a tool gave you, never one you made up, and "
+            "not for payment codes. The title says in a few words what the link is. The code stays "
+            "for two minutes or until the user swipes it away. For a Wi-Fi QR code use "
+            "self.system.reconfigure_wifi instead.",
+            PropertyList({
+                Property("url", kPropertyTypeString),
+                Property("title", kPropertyTypeString, std::string("")),
+            }),
+            [this](const PropertyList& properties) -> ToolResult {
+                const auto url = properties["url"].value<std::string>();
+                auto title = properties["title"].value<std::string>();
+                const auto site = LinkHost(url);
+                if (site.empty()) {
+                    return std::unexpected(
+                        "Not shown: give a full http:// or https:// link, with special characters "
+                        "percent-encoded and without a user name.");
+                }
+                if (title.empty()) {
+                    title = kScanToOpen;
+                }
+                if (!display_->ShowLinkQr(url, title, site)) {
+                    return std::unexpected(
+                        "Not shown: the link is too long for this screen. About 180 characters fit.");
+                }
+                power_->WakeUp();
+                return "The QR code is on the screen. Ask the user to scan it with their phone, and "
+                       "do not read the link aloud.";
+            });
+    }
+
     // For a new network, by voice while the old one still works.
     void InitializeSystemTools() {
         McpServer::GetInstance().AddTool(
             "self.system.reconfigure_wifi",
-            "Put the device in Wi-Fi setup mode to change its network. The conversation ends at "
-            "once and the device stays offline until setup is done on a phone, so first tell the "
-            "user this and get a clear yes.",
+            "Put the device in Wi-Fi setup mode to change its network. The screen then shows the "
+            "Wi-Fi QR code, which the user scans with a phone to choose a network: use this when "
+            "they ask to open or show the Wi-Fi QR code. It does not share the current network. The "
+            "conversation ends at once and the device stays offline until setup is done on the "
+            "phone, or for about ten minutes if nobody does it, so first tell the user this and get "
+            "a clear yes.",
             PropertyList(), [this](const PropertyList&) -> ReturnValue {
                 EnterWifiConfigMode();
                 return true;
@@ -559,6 +633,7 @@ public:
         boot_button_(BOOT_BUTTON_GPIO),
         volume_up_button_(VOLUME_UP_BUTTON_GPIO),
         volume_down_button_(VOLUME_DOWN_BUTTON_GPIO) {
+        setup_password_ = true;
         InitializePower();
         InitializeI2c();
         InitializeTouchpad();
@@ -571,6 +646,7 @@ public:
         InitializeWeather();
         InitializeMedia();
         InitializeAlarms();
+        InitializeScreenTools();
         InitializeSystemTools();
     }
 
@@ -604,6 +680,13 @@ public:
         return &backlight;
     }
 
+    virtual void StartNetwork() override {
+        // Late enough for a recorder on the USB port, which a restart cuts off
+        // for a moment.
+        ESP_LOGI(TAG, "Last restart: %s", ResetReasonName(esp_reset_reason()));
+        WifiBoard::StartNetwork();
+    }
+
     virtual bool GetBatteryLevel(int& level, bool& charging, bool& discharging) override {
         charging = battery_monitor_->IsCharging();
         discharging = !charging;
@@ -614,6 +697,9 @@ public:
             ESP_LOGI(TAG, "Power: %s (charging=%d, level=%d%%)",
                      external_power_.connected() ? "cable" : "battery", charging, level);
             power_->SetOnBattery(!external_power_.charging());
+        }
+        if (display_->ShowsLinkQr()) {
+            power_->WakeUp();  // the screen goes off a minute after the code, not under it
         }
         return true;
     }

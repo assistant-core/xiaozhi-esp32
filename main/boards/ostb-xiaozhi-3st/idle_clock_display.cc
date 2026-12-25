@@ -31,6 +31,12 @@ void FormatDate(const struct tm& tm, char* buffer, size_t size) {
     }
 }
 
+constexpr const char* kScanForWifi =
+    std::string_view(Lang::CODE).starts_with("vi") ? "Quét để cài Wi-Fi" : "Scan to set up Wi-Fi";
+constexpr const char* kScanForSetupPage =
+    std::string_view(Lang::CODE).starts_with("vi") ? "Quét tiếp mã này\nhay mở Cài đặt Wi-Fi"
+                                                   : "Now scan this code\nor open Wi-Fi settings";
+
 constexpr int kFlipHalfMs = 150;
 
 using ClockDigit = IdleClockDisplay::ClockDigit;
@@ -176,6 +182,7 @@ void IdleClockDisplay::SetupUI() {
 
     SetupMediaUI();
     SetupPages();
+    qr_.Create(lv_screen_active(), width_, height_);
     ApplyClockTheme(current_theme_);
 
     // The low battery warning stays on top.
@@ -232,6 +239,7 @@ void IdleClockDisplay::ApplyClockTheme(Theme* theme) {
     for (auto page : pages_) {
         page->SetPalette(palette);
     }
+    qr_.SetPalette(palette);
     lv_obj_set_style_text_color(scroll_hint_, lv_color_hex(palette.muted), 0);
     dot_colors_ = {lv_color_hex(palette.colon),
                    lv_color_mix(lv_color_hex(palette.muted), lv_color_hex(palette.background),
@@ -246,6 +254,7 @@ void IdleClockDisplay::ApplyClockTheme(Theme* theme) {
 // Every device state change sets the status, so the clock hides as listening starts.
 void IdleClockDisplay::SetStatus(const char* status) {
     AssistantCoreLcdDisplay::SetStatus(status);
+    RefreshLinkQr();
     RefreshIdleClock();
 }
 
@@ -258,12 +267,19 @@ void IdleClockDisplay::ShowNotification(const char* notification, int duration_m
 
 void IdleClockDisplay::UpdateStatusBar(bool update_all) {
     AssistantCoreLcdDisplay::UpdateStatusBar(update_all);
+    RefreshLinkQr();
     RefreshClockHeader();
     RefreshIdleClock(update_all);
 }
 
 void IdleClockDisplay::SetChatMessage(const char* role, const char* content) {
     AssistantCoreLcdDisplay::SetChatMessage(role, content);
+    // An alarm, an error or a task result must be seen. Subtitles are not
+    // "system": the reply that comes with a QR code leaves it on the screen.
+    if (std::string_view(role) == "system" && content != nullptr && content[0] != '\0') {
+        DisplayLockGuard lock(this);
+        CloseLinkQr();
+    }
     RefreshIdleClock();
 }
 
@@ -552,8 +568,83 @@ void IdleClockDisplay::ShowDots(bool show) {
 
 void IdleClockDisplay::KeepPage() { page_until_us_.store(esp_timer_get_time() + kPageTimeoutUs); }
 
+// Display lock held. False, with no code up, if it does not fit.
+bool IdleClockDisplay::ShowQr(QrCode kind, const std::string& data, const std::string& title,
+                              const std::string& small_print) {
+    qr_code_ = qr_.Show(data, title, small_print) ? kind : QrCode::kNone;
+    return qr_code_ == kind;
+}
+
+// Display lock held. True if that code was up.
+bool IdleClockDisplay::CloseQr(QrCode kind) {
+    if (qr_code_ != kind) {
+        return false;
+    }
+    qr_code_ = QrCode::kNone;
+    qr_.Hide();
+    return true;
+}
+
+bool IdleClockDisplay::ShowLinkQr(const std::string& url, const std::string& title,
+                                  const std::string& site) {
+    DisplayLockGuard lock(this);
+    // Setup has its own code on the screen, and the link would not open anyway.
+    if (clock_box_ == nullptr || qr_code_ == QrCode::kSetupJoin ||
+        qr_code_ == QrCode::kSetupPage) {
+        return false;
+    }
+    link_qr_was_idle_ = false;
+    link_qr_until_us_ = esp_timer_get_time() + kLinkQrUs;
+    return ShowQr(QrCode::kLink, url, title, site);
+}
+
+// The code stays through the conversation that asked for it and on the idle
+// screen after it. What starts next closes it.
+void IdleClockDisplay::RefreshLinkQr() {
+    DisplayLockGuard lock(this);
+    if (qr_code_ != QrCode::kLink) {
+        return;
+    }
+    const auto state = Application::GetInstance().GetDeviceState();
+    // Speech alone starts nothing new: with push to talk the device is idle
+    // between a tool call and the answer about it.
+    const bool new_conversation =
+        link_qr_was_idle_ && (state == kDeviceStateConnecting || state == kDeviceStateListening);
+    if (esp_timer_get_time() >= link_qr_until_us_ || new_conversation) {
+        CloseLinkQr();
+    } else if (state == kDeviceStateIdle) {
+        link_qr_was_idle_ = true;
+    }
+}
+
+void IdleClockDisplay::ShowSetupQr(const SetupHotspot& hotspot, bool phone_joined) {
+    DisplayLockGuard lock(this);
+    const auto kind = phone_joined ? QrCode::kSetupPage : QrCode::kSetupJoin;
+    if (clock_box_ == nullptr || qr_code_ == kind) {
+        return;
+    }
+    // On both screens: a second phone may want to join.
+    const std::string password = "Password: " + hotspot.password;
+    if (phone_joined) {
+        ShowQr(kind, hotspot.url + "/?lang=" + Lang::CODE, kScanForSetupPage,
+               hotspot.url + "\n" + password);
+    } else {
+        ShowQr(kind, "WIFI:T:WPA;S:" + hotspot.name + ";P:" + hotspot.password + ";;", kScanForWifi,
+               hotspot.name + "\n" + password);
+    }
+}
+
+void IdleClockDisplay::HideSetupQr() {
+    DisplayLockGuard lock(this);
+    CloseQr(QrCode::kSetupJoin);
+    CloseQr(QrCode::kSetupPage);
+}
+
 void IdleClockDisplay::Swipe(int step) {
     DisplayLockGuard lock(this);
+    if (CloseLinkQr()) {
+        return;
+    }
     auto& app = Application::GetInstance();
     // A message left on the idle screen covers the pages: the swipe takes it
     // away. Not while the clock is held back for the reply to a question.
@@ -573,7 +664,7 @@ void IdleClockDisplay::Swipe(int step) {
 
 void IdleClockDisplay::Scroll(int step) {
     DisplayLockGuard lock(this);
-    if (!clock_visible_) {
+    if (CloseLinkQr() || !clock_visible_) {
         return;
     }
     KeepPage();
@@ -660,6 +751,9 @@ void IdleClockDisplay::RefreshMedia() { RefreshIdleClock(true); }
 
 void IdleClockDisplay::SetPowerSaveMode(bool on) {
     DisplayLockGuard lock(this);
+    if (on) {
+        CloseLinkQr();
+    }
     if (on && page_ != kHomePage) {
         page_until_us_.store(0);  // wakes to the clock
         RefreshIdleClock();

@@ -3,6 +3,7 @@
 
 #include "assistantcore_lcd_display.h"
 #include "clock_pages.h"
+#include "qr_screen.h"
 
 #include <array>
 #include <atomic>
@@ -22,6 +23,9 @@
 // under today, other months under this one. The pages only show things. The
 // clock comes back 30 s after the last touch, after a conversation or an alarm,
 // and when the screen turns off.
+//
+// A QR code can cover all of it: the one for Wi-Fi setup, or a link the
+// assistant shows.
 class IdleClockDisplay : public AssistantCoreLcdDisplay {
 public:
     using AssistantCoreLcdDisplay::AssistantCoreLcdDisplay;
@@ -52,6 +56,24 @@ public:
 
     // MediaPlayer started, paused, resumed or stopped. Any task.
     void RefreshMedia();
+
+    // Shows a link as a QR code, with the site it opens. It stays for two
+    // minutes, or until a swipe, a message or an alarm, the next conversation or
+    // the screen turning off. False if the link is too long. The main task.
+    bool ShowLinkQr(const std::string& url, const std::string& title, const std::string& site);
+    // True while a link is up: the board keeps the screen on for it. The main task.
+    bool ShowsLinkQr() const { return qr_code_ == QrCode::kLink; }
+    // The QR code that joins a phone to the setup hotspot or, once one has
+    // joined, the code that opens the setup page: after a scan with the Camera,
+    // iPhones do not open it by themselves until the user goes to the Wi-Fi
+    // settings. Cheap to call again. The main task.
+    struct SetupHotspot {
+        std::string name;
+        std::string password;
+        std::string url;  // of the setup page
+    };
+    void ShowSetupQr(const SetupHotspot& hotspot, bool phone_joined);
+    void HideSetupQr();
 
     // Keeps the clock and the player off the screen until then (esp_timer
     // time): the device is idle, but a reply is on its way. Any task.
@@ -132,7 +154,19 @@ private:
     bool media_shown_ = false;
     bool screen_asleep_ = false;
 
+    static constexpr int64_t kLinkQrUs = 120 * 1000000;
+    enum class QrCode { kNone, kLink, kSetupJoin, kSetupPage };
+    QrScreen qr_;
+    QrCode qr_code_ = QrCode::kNone;
+    int64_t link_qr_until_us_ = 0;
+    bool link_qr_was_idle_ = false;  // since the link is up
+
     void ApplyClockTheme(Theme* theme);
+    bool ShowQr(QrCode kind, const std::string& data, const std::string& title,
+                const std::string& small_print);
+    bool CloseQr(QrCode kind);
+    bool CloseLinkQr() { return CloseQr(QrCode::kLink); }
+    void RefreshLinkQr();
     bool ChatAreaEmpty();
     void RefreshIdleClock(bool force = false);
     void RefreshClockHeader();

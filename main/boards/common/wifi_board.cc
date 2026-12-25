@@ -57,6 +57,7 @@ void WifiBoard::StartNetwork() {
     WifiManagerConfig config;
     config.ssid_prefix = "AssistantCore";
     config.language = Lang::CODE;
+    config.ap_password_enabled = setup_password_;
     config.advanced_groups = MakeXiaozhiPortalSettings();
     // Web search runs on the platform, under each assistant's quota; a key typed into
     // the device would expose a second search tool that bypasses it.
@@ -115,7 +116,7 @@ void WifiBoard::TryWifiConnect() {
         // No SSID configured, enter config mode
         // Wait for the board version to be shown
         vTaskDelay(pdMS_TO_TICKS(1500));
-        StartWifiConfigMode();
+        StartWifiConfigMode(false);
     }
 }
 
@@ -129,6 +130,7 @@ void WifiBoard::OnNetworkEvent(NetworkEvent event, const std::string& data) {
             Blufi::GetInstance().deinit();
 #endif
             in_config_mode_ = false;
+            setup_announced_ = false;
             ESP_LOGI(TAG, "Connected to WiFi: %s", data.c_str());
             break;
         case NetworkEvent::Scanning:
@@ -147,7 +149,7 @@ void WifiBoard::OnNetworkEvent(NetworkEvent event, const std::string& data) {
         case NetworkEvent::WifiConfigModeExit:
             ESP_LOGI(TAG, "WiFi config mode exited");
             in_config_mode_ = false;
-            // Try to connect with the new credentials
+            // Try to connect: with the new credentials, or because a saved network is back
             TryWifiConnect();
             break;
         default:
@@ -169,26 +171,38 @@ void WifiBoard::OnWifiConnectTimeout(void* arg) {
     ESP_LOGW(TAG, "WiFi connection timeout, entering config mode");
 
     WifiManager::GetInstance().StopStation();
-    board->StartWifiConfigMode();
+    board->StartWifiConfigMode(false);
 }
 
-void WifiBoard::StartWifiConfigMode() {
+void WifiBoard::StartWifiConfigMode(bool on_request) {
     in_config_mode_ = true;
     // Transition to wifi configuring state
     Application::GetInstance().SetDeviceState(kDeviceStateWifiConfiguring);
 #ifdef CONFIG_USE_HOTSPOT_WIFI_PROVISIONING
     auto& wifi_manager = WifiManager::GetInstance();
 
-    wifi_manager.StartConfigAp();
+    wifi_manager.StartConfigAp(on_request);
+
+    // The device leaves setup by itself to try a saved network. Back from an
+    // attempt that failed, it stays quiet: that can happen all night.
+    const bool announce = on_request || !setup_announced_;
+    setup_announced_ = true;
 
     // Show config prompt after a short delay
-    Application::GetInstance().Schedule([&wifi_manager]() {
+    Application::GetInstance().Schedule([this, &wifi_manager, announce]() {
         std::string hint = Lang::Strings::CONNECT_TO_HOTSPOT;
         hint += wifi_manager.GetApSsid();
+        const size_t password_at = hint.size();
         hint += Lang::Strings::ACCESS_VIA_BROWSER;
         hint += wifi_manager.GetApWebUrl();
 
-        Application::GetInstance().Alert(Lang::Strings::WIFI_CONFIG_MODE, hint.c_str(), "gear", Lang::Sounds::OGG_WIFICONFIG);
+        Application::GetInstance().Alert(Lang::Strings::WIFI_CONFIG_MODE, hint.c_str(), "gear",
+                                         announce ? Lang::Sounds::OGG_WIFICONFIG : std::string_view());
+        // Alert logs its text: add the password on the screen only.
+        if (const auto password = wifi_manager.GetApPassword(); !password.empty()) {
+            hint.insert(password_at, Lang::Strings::HOTSPOT_PASSWORD + password);
+            GetDisplay()->SetChatMessage("system", hint.c_str());
+        }
     });
 #elif CONFIG_USE_ESP_BLUFI_WIFI_PROVISIONING
     auto &blufi = Blufi::GetInstance();
@@ -220,7 +234,7 @@ void WifiBoard::EnterWifiConfigMode() {
             WifiManager::GetInstance().StopStation();
 
             // Enter config mode
-            board->StartWifiConfigMode();
+            board->StartWifiConfigMode(true);
 
             vTaskDelete(NULL);
         }, "wifi_cfg_delay", 4096, this, 2, NULL);
@@ -236,7 +250,7 @@ void WifiBoard::EnterWifiConfigMode() {
     esp_timer_stop(connect_timer_);
     WifiManager::GetInstance().StopStation();
 
-    StartWifiConfigMode();
+    StartWifiConfigMode(true);
 }
 
 bool WifiBoard::IsInWifiConfigMode() const {

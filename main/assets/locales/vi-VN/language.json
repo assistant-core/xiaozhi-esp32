@@ -30,6 +30,7 @@
         "SERVER_TIMEOUT": "Hết thời gian chờ phản hồi",
         "SERVER_ERROR": "Gửi thất bại, vui lòng kiểm tra mạng",
         "CONNECT_TO_HOTSPOT": "Điểm phát sóng: ",
+        "HOTSPOT_PASSWORD": " Mật khẩu: ",
         "ACCESS_VIA_BROWSER": " URL cấu hình: ",
         "WIFI_CONFIG_MODE": "Chế độ cấu hình Wi-Fi",
         "ENTERING_WIFI_CONFIG_MODE": "Đang vào chế độ cấu hình Wi-Fi...",

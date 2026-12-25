@@ -1,4 +1,4 @@
-"""Run the Assistant Core power, touch, background check and alarm logic on the host."""
+"""Run the Assistant Core power, touch, link, background check and alarm logic on the host."""
 import pathlib
 import shutil
 import subprocess
@@ -404,6 +404,28 @@ int main() {
 '''
 
 
+QR_LINK = r'''
+int main() {
+    CHECK(LinkHost("https://assistantcore.com/a?b=1#c") == "assistantcore.com");
+    CHECK(LinkHost("HTTPS://Maps.Google.com?q=1") == "maps.google.com");
+    CHECK(LinkHost("http://192.168.1.5:8080/x") == "192.168.1.5");
+    CHECK(LinkHost("https://a.vn") == "a.vn");
+    CHECK(LinkHost("https://a.vn/T%E1%BA%BFt?at=x@y.vn&t=1:2") == "a.vn");
+    // Other schemes, and no scheme.
+    for (const char* url : {"", "https://", "http:///x", "a.vn", "ftp://a.vn", "tel:113",
+                            "javascript:alert(1)", "WIFI:T:nopass;S:x;;", "https:/a.vn"}) {
+        CHECK(LinkHost(url).empty());
+    }
+    // The site a person reads would not be the one the phone opens.
+    for (const char* url : {"https://bank.vn@evil.com/", "https://bank.vn:x@evil.com", "https://evil.com\\@bank.vn/",
+                            "https://b\u1EA1nk.vn/", "https://a.vn/\u00E1", "https://a.vn/ b", "https://a.vn/\n",
+                            "https://a.vn:/", "https://a.vn%2Fb.com/", "https://[::1]/"}) {
+        CHECK(LinkHost(url).empty());
+    }
+}
+'''
+
+
 def source(*paths):
     return "\n".join(line for path in paths for line in path.read_text().splitlines()
                      if not line.startswith('#include "'))
@@ -427,6 +449,9 @@ class AssistantCoreLogicTest(unittest.TestCase):
 
     def test_touch_gesture(self):
         self.run_cpp(source(TOUCH / "touch_gesture.h"), TOUCH_GESTURE)
+
+    def test_qr_link(self):
+        self.run_cpp(source(TOUCH / "qr_link.h"), QR_LINK)
 
     def test_background_check(self):
         self.run_cpp(source(ROOT / "main/background_check.h"), BACKGROUND_CHECK)
