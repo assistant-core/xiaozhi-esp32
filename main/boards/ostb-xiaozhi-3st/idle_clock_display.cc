@@ -38,6 +38,11 @@ constexpr const char* kScanForSetupPage =
                                                    : "Now scan this code\nor open Wi-Fi settings";
 
 constexpr int kFlipHalfMs = 150;
+// A closed card is a thin line, never 0: LVGL (9.5) does not draw a layer of
+// scale 0 and does not free it either. That lost 18 KB twice a flip, until the
+// memory ran out after two hours and the screen hung for good.
+constexpr int32_t kFlipClosedScale = LV_SCALE_NONE / 32;
+static_assert(kFlipClosedScale > 0);
 
 using ClockDigit = IdleClockDisplay::ClockDigit;
 
@@ -59,7 +64,7 @@ void FlipClosed(lv_anim_t* anim) {
     lv_anim_t open;
     lv_anim_init(&open);
     lv_anim_set_var(&open, digit->card);
-    lv_anim_set_values(&open, 0, LV_SCALE_NONE);
+    lv_anim_set_values(&open, kFlipClosedScale, LV_SCALE_NONE);
     lv_anim_set_duration(&open, kFlipHalfMs);
     lv_anim_set_exec_cb(&open, FlipScaleY);
     lv_anim_set_path_cb(&open, lv_anim_path_ease_out);
@@ -72,7 +77,7 @@ void FlipDigit(ClockDigit* digit, int value) {
     lv_anim_t close;
     lv_anim_init(&close);
     lv_anim_set_var(&close, digit->card);
-    lv_anim_set_values(&close, LV_SCALE_NONE, 0);
+    lv_anim_set_values(&close, LV_SCALE_NONE, kFlipClosedScale);
     lv_anim_set_duration(&close, kFlipHalfMs);
     lv_anim_set_exec_cb(&close, FlipScaleY);
     lv_anim_set_path_cb(&close, lv_anim_path_ease_in);
