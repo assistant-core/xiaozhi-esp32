@@ -49,7 +49,12 @@ int esp_timer_stop(Timer* t) { t->due = 0; return ESP_OK; }
 void esp_timer_delete(Timer*) {}
 struct esp_pm_config_t { int max_freq_mhz, min_freq_mhz; bool light_sleep_enable; };
 int cpu_min = 240;
-int esp_pm_configure(const esp_pm_config_t* config) { cpu_min = config->min_freq_mhz; return ESP_OK; }
+bool light_sleep = false;
+int esp_pm_configure(const esp_pm_config_t* config) {
+    cpu_min = config->min_freq_mhz;
+    light_sleep = config->light_sleep_enable;
+    return ESP_OK;
+}
 bool sleep_mode = true;
 struct Settings {
     Settings(const char*, bool) {}
@@ -117,7 +122,22 @@ int main(int argc, char** argv) {
     auto screen_off = [&]() { return board.display.asleep && board.backlight.level == 0; };
     auto standby = [&]() { return !audio.wake_word && cpu_min == 40; };
 
-    if (test == "stages") {
+    if (test == "light_sleep") {
+        Tick(299);
+        CHECK(!light_sleep && !power.IsStandby());  // it would stretch the deadlines
+        Tick(1);
+        CHECK(light_sleep && power.IsStandby());
+        Tick(3600);
+        CHECK(light_sleep);
+        power.WakeUp();
+        Tick(1);
+        CHECK(!light_sleep && !power.IsStandby() && !screen_off());
+        Tick(300);
+        CHECK(light_sleep);
+        power.SetOnBattery(false);
+        Tick(1);
+        CHECK(!light_sleep && !power.IsStandby());
+    } else if (test == "stages") {
         Tick(59);
         CHECK(!screen_off());
         Tick(1);
@@ -212,6 +232,9 @@ class IdlePowerManagerTest(unittest.TestCase):
 
     def test_stages(self):
         self.run_case("stages")
+
+    def test_light_sleep_only_in_standby(self):
+        self.run_case("light_sleep")
 
     def test_wake_word_outlives_a_long_song(self):
         self.run_case("long_song")

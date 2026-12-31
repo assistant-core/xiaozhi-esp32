@@ -14,6 +14,7 @@
 #include "media_tools.h"
 #include "qr_link.h"
 #include "settings.h"
+#include "touch_filter.h"
 #include "touch_gesture.h"
 #include "weather_service.h"
 #include "wifi_board.h"
@@ -26,7 +27,9 @@
 #include <esp_lcd_nv3023.h>
 #include <esp_lcd_panel_vendor.h>
 #include <esp_log.h>
+#include <esp_lvgl_port.h>
 #include <esp_timer.h>
+#include <iot_button.h>
 
 #include <atomic>
 #include <functional>
@@ -91,16 +94,28 @@ public:
         // gesture and after a 10 s press, which reads as letting go. 0 turns
         // both off, for push to talk (CST816S registers AutoReset and
         // LongPressTime).
-        for (uint8_t reg : {0xFB, 0xFC}) {
-            const uint8_t data[] = {reg, 0};
-            if (i2c_master_transmit(i2c_device_, data, sizeof(data), 50) != ESP_OK) {
-                ESP_LOGW(TAG, "Touch register 0x%02X not written", reg);
-            }
-        }
+        SetSelfReset(false);
     }
 
     ~Cst816x() {
         delete[] read_buffer_;
+    }
+
+    // On, as the chip starts, it recovers from a touch that never ends. The chip
+    // takes this only while awake: during a touch and for 2 s after it.
+    void SetSelfReset(bool on) {
+        if (on == self_reset_) {
+            return;
+        }
+        const uint8_t registers[][2] = {{0xFB, uint8_t(on ? 5 : 0)}, {0xFC, uint8_t(on ? 10 : 0)}};
+        for (const auto& data : registers) {
+            if (i2c_master_transmit(i2c_device_, data, sizeof(data), 50) != ESP_OK) {
+                ESP_LOGW(TAG, "Touch register 0x%02X not written", data[0]);
+                return;
+            }
+        }
+        self_reset_ = on;
+        ESP_LOGI(TAG, "Touch chip self reset %s", on ? "on" : "off");
     }
 
     // Reports a failed transfer instead of aborting like ReadRegs: the bus is
@@ -111,7 +126,7 @@ public:
         if (i2c_master_transmit_receive(i2c_device_, &reg, 1, read_buffer_, 6, 50) != ESP_OK) {
             return false;
         }
-        tp_.num = read_buffer_[0] & 0x0F;
+        tp_.num = TouchFilter::IsTouch(read_buffer_[0]) ? 1 : 0;
         tp_.x = ((read_buffer_[1] & 0x0F) << 8) | read_buffer_[2];
         tp_.y = ((read_buffer_[3] & 0x0F) << 8) | read_buffer_[4];
         return true;
@@ -124,6 +139,7 @@ public:
 private:
     uint8_t *read_buffer_ = nullptr;
     TouchPoint_t tp_;
+    bool self_reset_ = true;
 };
 
 // The 2.0" panel has rounded corners: keep the icons, the chat text and the
@@ -228,6 +244,21 @@ private:
         });
     }
 
+    // Light sleep lets go of every pin. These must hold their level: the panel's
+    // reset, the backlight and the amplifier would float, and the keys, the
+    // charger's status and I2C need their pull-ups. Once is enough: the system
+    // sets this only at startup.
+    static void KeepPinsInLightSleep() {
+        for (gpio_num_t pin :
+             {DISPLAY_SDA_PIN, DISPLAY_SCL_PIN, DISPLAY_CS_PIN, DISPLAY_DC_PIN, DISPLAY_RST_PIN,
+              DISPLAY_BACKLIGHT_PIN, AUDIO_CODEC_PA_PIN, AUDIO_CODEC_I2C_SDA_PIN,
+              AUDIO_CODEC_I2C_SCL_PIN, AUDIO_I2S_GPIO_MCLK, AUDIO_I2S_GPIO_WS, AUDIO_I2S_GPIO_BCLK,
+              AUDIO_I2S_GPIO_DOUT, CHARGE_DETECT_PIN, BOOT_BUTTON_GPIO, VOLUME_UP_BUTTON_GPIO,
+              VOLUME_DOWN_BUTTON_GPIO}) {
+            gpio_sleep_sel_dis(pin);
+        }
+    }
+
     // Music played on the device itself. It plays only while the
     // device is idle: a conversation pauses it.
     void InitializeMedia() {
@@ -301,6 +332,28 @@ private:
 
     bool AwaitingReply() const { return esp_timer_get_time() < awaiting_reply_until_us_.load(); }
 
+    static bool KeyDown() {
+        return gpio_get_level(BOOT_BUTTON_GPIO) == 0 ||
+               gpio_get_level(VOLUME_UP_BUTTON_GPIO) == 0 ||
+               gpio_get_level(VOLUME_DOWN_BUTTON_GPIO) == 0;
+    }
+
+    // The button driver looks at the keys 200 times a second, which would keep
+    // the chip out of light sleep. In standby the touch task looks instead. The
+    // driver starts again once the key that woke the board is up, so that press
+    // does nothing else. Touch task only.
+    void WatchKeysInStandby() {
+        if (!keys_paused_) {
+            keys_paused_ = power_->IsStandby() && iot_button_stop() == ESP_OK;
+        } else if (KeyDown()) {
+            OnlyWakes();
+        } else if (!power_->IsStandby()) {
+            iot_button_resume();
+            keys_paused_ = false;
+        }
+    }
+    bool keys_paused_ = false;
+
     // On the main task, unless it was busy for long, as when the network is
     // gone: touches made meanwhile would all come at once, long after.
     static void ScheduleTouch(std::function<void()> action) {
@@ -338,41 +391,37 @@ private:
         auto &app = Application::GetInstance();
         auto touchpad = board.GetTouchpad();
         TouchGesture gesture;
+        TouchFilter filter;
         bool talking = false;
         bool touched = false;
-        bool lifted_once = false;
-        int x = 0;
-        int y = 0;
-        int failures = 0;
         while (1) {
             // A quick swipe lasts about 100 ms, so look often while a finger is down.
             vTaskDelay(pdMS_TO_TICKS(touched ? 20 : board.power_->IsLowPower() ? 50 : 30));
+            board.WatchKeysInStandby();
             if (board.AwaitingReply() && app.GetDeviceState() == kDeviceStateSpeaking) {
                 // The reply is here: when it ends, idle means idle again.
                 board.awaiting_reply_until_us_ = 0;
                 board.display_->HoldClock(0);
             }
-            if (!touchpad->UpdateTouchPoint()) {
-                // Keep the last state; log the first failure, then about every 10 s.
-                if (++failures == 1 || failures % 300 == 0) {
-                    ESP_LOGW(TAG, "Touch read failed (%d in a row)", failures);
+            if (touchpad->UpdateTouchPoint()) {
+                const auto& point = touchpad->GetTouchPoint();
+                touched = filter.Update(point.num != 0, esp_timer_get_time(), point.x, point.y);
+                if (point.num != 0) {
+                    // Off for push to talk, or a hold would end after 5 s.
+                    touchpad->SetSelfReset(filter.stuck());
                 }
-                if (!talking) {
-                    continue;
-                }
-                // Go on with the last state, so the hold still ends at its limit.
             } else {
-                failures = 0;
+                touched = filter.Failed();
+                // Log the first failure, then about every 10 s.
+                if (filter.failures() == 1 || filter.failures() % 300 == 0) {
+                    ESP_LOGW(TAG, "Touch read failed (%d in a row)", filter.failures());
+                }
+                if (touched && !talking) {
+                    continue;  // a hold does not start on an old reading, but it still ends
+                }
             }
-            // A moving finger can read as lifted for one poll: it takes two.
-            const auto& point = touchpad->GetTouchPoint();
-            const bool lifted = point.num == 0;
-            touched = !lifted || (touched && !lifted_once);
-            lifted_once = lifted;
-            if (!lifted) {
-                x = point.x;
-                y = point.y;
-            }
+            const int x = filter.x();
+            const int y = filter.y();
             switch (gesture.Update(touched, esp_timer_get_time(), x, y)) {
                 case TouchGesture::Event::kPress:
                     if (board.OnlyWakes()) {
@@ -492,6 +541,13 @@ private:
         display_ = new TouchBoardDisplay(panel_io, panel_, DISPLAY_WIDTH, DISPLAY_HEIGHT,
                                          DISPLAY_OFFSET_X, DISPLAY_OFFSET_Y, DISPLAY_MIRROR_X,
                                          DISPLAY_MIRROR_Y, DISPLAY_SWAP_XY);
+
+        // LVGL reads the time itself, so the timer that counts it every 5 ms can
+        // go: it would keep the chip out of light sleep.
+        DisplayLockGuard lock(display_);
+        lv_tick_set_cb([]() -> uint32_t { return esp_timer_get_time() / 1000; });
+        lvgl_port_stop();
+        lv_timer_enable(true);  // lvgl_port_stop() turned LVGL's own timers off
     }
 
     // Every key and touch asks this first. True: it silenced an alarm or woke
@@ -710,6 +766,7 @@ public:
         InitializeMedia();
         InitializeAlarms();
         InitializeTools();
+        KeepPinsInLightSleep();
     }
 
     Cst816x *GetTouchpad() {

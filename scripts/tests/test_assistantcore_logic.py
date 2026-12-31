@@ -47,6 +47,56 @@ int main() {
 }
 '''
 
+TOUCH_FILTER = r'''
+int main() {
+    const int64_t s = 1000 * 1000;
+    CHECK(!TouchFilter::IsTouch(0));
+    CHECK(TouchFilter::IsTouch(1));
+    CHECK(!TouchFilter::IsTouch(0xFF));  // some parts, while idle
+    {   // A finger that reads as lifted for one poll stays down
+        TouchFilter f;
+        CHECK(!f.Update(false, 0));
+        CHECK(f.Update(true, 1, 10, 20));
+        CHECK(f.Update(false, 2));
+        CHECK(f.Update(true, 3, 30, 40));
+        CHECK(f.Update(false, 4));
+        CHECK(!f.Update(false, 5));
+        CHECK(f.x() == 30 && f.y() == 40);  // where it let go
+    }
+    {   // The longest hold is left alone
+        TouchFilter f;
+        for (int t = 0; t <= 60; t++) CHECK(f.Update(true, t * s, 100, 100));
+        CHECK(!f.stuck());
+    }
+    {   // A ghost ends, and a finger elsewhere is a new touch
+        TouchFilter f;
+        for (int t = 0; t < 65; t++) CHECK(f.Update(true, t * s, 100, 100));
+        f.Update(true, 65 * s, 100, 100);
+        for (int t = 66; t < 4000; t++) CHECK(!f.Update(true, t * s, 101, 99));
+        CHECK(f.stuck());
+        CHECK(f.Update(true, 4000 * s, 200, 100));
+        CHECK(!f.stuck());
+        CHECK(f.Update(true, 4030 * s, 200, 100));  // counted from the new touch
+    }
+    {   // A ghost that goes away: the same place works again
+        TouchFilter f;
+        f.Update(true, 0, 100, 100);
+        f.Update(true, 65 * s, 100, 100);
+        CHECK(!f.Update(false, 66 * s));
+        CHECK(f.Update(true, 67 * s, 100, 100));
+    }
+    {   // The controller goes silent in a touch
+        TouchFilter f;
+        CHECK(f.Update(true, 0, 100, 100));
+        for (int i = 1; i < TouchFilter::kMaxFailures; i++) CHECK(f.Failed());
+        CHECK(!f.Failed());
+        CHECK(!f.Failed());
+        CHECK(f.Update(true, 9 * s, 100, 100));
+        CHECK(f.failures() == 0 && f.Failed());  // one glitch is not a release
+    }
+}
+'''
+
 TOUCH_GESTURE = r'''
 using E = TouchGesture::Event;
 int main() {
@@ -455,6 +505,9 @@ class AssistantCoreLogicTest(unittest.TestCase):
 
     def test_external_power(self):
         self.run_cpp(source(SHARED / "external_power.h"), EXTERNAL_POWER)
+
+    def test_touch_filter(self):
+        self.run_cpp(source(TOUCH / "touch_filter.h"), TOUCH_FILTER)
 
     def test_touch_gesture(self):
         self.run_cpp(source(TOUCH / "touch_gesture.h"), TOUCH_GESTURE)

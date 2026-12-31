@@ -139,7 +139,7 @@ void IdlePowerManager::EnterStandby(uint32_t generation) {
         RequestExit();
         return;
     }
-    ESP_LOGI(TAG, "Idle: standby, wake word off, CPU down-clocked");
+    ESP_LOGI(TAG, "Idle: standby, wake word off, light sleep on");
     standby_ = true;
     TurnScreenOff();  // already off unless dimming is turned off
     // Switch the wake word off and leave the codec to AudioService: the input
@@ -190,7 +190,7 @@ void IdlePowerManager::SetCpuStandby(bool standby) {
     esp_pm_config_t pm_config = {
         .max_freq_mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ,
         .min_freq_mhz = standby ? kStandbyCpuMinFreqMhz : CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ,
-        .light_sleep_enable = false,
+        .light_sleep_enable = standby,
     };
     esp_err_t err = esp_pm_configure(&pm_config);
     if (err != ESP_OK) {
